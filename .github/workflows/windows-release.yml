@@ -1,21 +1,34 @@
 name: Windows release
 
 on:
+  workflow_dispatch:
   push:
+    branches: ['main']
     tags: ['v1.1.0']
+    paths: ['.github/workflows/windows-release.yml']
+
+concurrency: notes-app-windows-v1.1.0
 
 permissions:
   contents: write
 
 jobs:
   windows:
-    if: github.repository == 'zungtim/notes-app'
+    if: >-
+      github.repository == 'zungtim/notes-app' &&
+      (github.ref == 'refs/tags/v1.1.0' || github.event_name == 'workflow_dispatch' ||
+       startsWith(github.event.head_commit.message, 'Build release v1.1.0:'))
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          ref: refs/tags/v1.1.0
           persist-credentials: false
+      - name: Verify the reviewed release commit
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne 'be5e71eeca106ffd7e5338339c5dc323ca79e822') { throw 'Unexpected tag target' }
       - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version: '24'
