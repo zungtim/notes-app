@@ -46,13 +46,11 @@ $taskEnvironment = @{
   PYTHONPYCACHEPREFIX = (Join-Path $taskCache 'python'); PIP_CACHE_DIR = (Join-Path $taskCache 'pip')
   MPLCONFIGDIR = (Join-Path $taskCache 'matplotlib'); JUPYTER_RUNTIME_DIR = (Join-Path $taskCache 'jupyter'); NUMBA_CACHE_DIR = (Join-Path $taskCache 'numba')
   PLAYWRIGHT_BROWSERS_PATH = (Join-Path $taskCache 'playwright'); NOTES_WORKSPACE_ROOT = $taskDirectory
-  NOTES_TEST_ARTIFACTS = (Join-Path $taskDirectory 'artifacts'); CODEX_TASK_WORKDIR = $taskDirectory; CODEX_TASK_OUTPUT_ROOT = (Join-Path $taskAppRoot '成果产出')
+  NOTES_TEST_ARTIFACTS = (Join-Path $taskDirectory 'artifacts')
 }
 foreach ($taskEnvName in $taskEnvironment.Keys) {
-  if ($taskEnvName -ne 'CODEX_TASK_OUTPUT_ROOT') {
-    Assert-NotesWorkspacePath $taskEnvironment[$taskEnvName] | Out-Null
-    New-Item -ItemType Directory -Path $taskEnvironment[$taskEnvName] -Force | Out-Null
-  }
+  Assert-NotesWorkspacePath $taskEnvironment[$taskEnvName] | Out-Null
+  New-Item -ItemType Directory -Path $taskEnvironment[$taskEnvName] -Force | Out-Null
   [Environment]::SetEnvironmentVariable($taskEnvName, $taskEnvironment[$taskEnvName], 'Process')
 }
 Set-Location -LiteralPath $taskDirectory

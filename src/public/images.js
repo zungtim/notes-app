@@ -120,6 +120,22 @@ export function uploadImage(file, onProgress = () => {}) {
   });
 }
 
+// Board drops share the editor's navigation and unload guard. Hold it until
+// the returned local URLs have been attached to the originating board.
+export async function uploadBoardImages(files, insert) {
+  if (imagesUploading()) throw new Error('图片正在保存，请稍候。');
+  activeUploads++;
+  try {
+    for (const [index, file] of files.entries()) {
+      const result = await uploadImage(file);
+      insert(result.url, file, index);
+    }
+  } finally {
+    activeUploads--;
+    if (!imagesUploading()) onUploadsIdle();
+  }
+}
+
 export function bindImageEditor(textarea, { toolbar, pickerButton = null, isCurrent = () => true, onBusy = () => {}, onError = announce } = {}) {
   const chooser = document.createElement('input'); chooser.type = 'file'; chooser.accept = 'image/png,image/jpeg,image/webp,image/gif'; chooser.multiple = true; chooser.hidden = true; chooser.setAttribute('aria-label', '选择要保存的图片');
   const status = document.createElement('div'); status.className = 'image-upload-status'; status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');

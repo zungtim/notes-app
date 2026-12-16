@@ -30,7 +30,7 @@ function inline(text) {
   value = value.replace(/\[([^\]]+)\]\(([^\s)]+)\)/g, (_, label, href) => {
     const decoded = href.replace(/&amp;/g, '&');
     // Note routes stay inside the app and continue to work on another local port.
-    if (/^#\/topic\/[A-Za-z0-9_-]+\/note\/[A-Za-z0-9_-]+(?:\?scope=[A-Za-z0-9_-]+)?$/.test(decoded)) {
+    if (/^#\/topic\/[A-Za-z0-9_-]+(?:\/note\/[A-Za-z0-9_-]+(?:\?scope=[A-Za-z0-9_-]+)?|(?:\/note\/[A-Za-z0-9_-]+)?\?scope=board(?:%3[Aa]|:)[A-Za-z0-9_-]+)$/.test(decoded)) {
       return `<a href="${escapeHTML(decoded)}">${label}</a>`;
     }
     const url = safeURL(decoded);

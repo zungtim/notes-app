@@ -5,6 +5,11 @@
 # Launcher-owned processes and current logs
 /runtime/
 
+# Local Windows launcher and Microsoft WebView2 binaries (rebuilt separately)
+/笔记.exe
+/笔记.lnk
+/desktop-runtime/
+
 # Personal delivery reports, screenshots and exported study notes
 /成果产出/
 

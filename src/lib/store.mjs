@@ -6,6 +6,8 @@ export const NOTE_TYPES = new Set(['concept', 'question', 'insight', 'paper', 'm
 export const NOTE_STATUSES = new Set(['inbox', 'learning', 'understood', 'review']);
 export const SOURCE_TYPES = new Set(['conversation', 'paper', 'thought', 'web', 'other']);
 export const LINK_TYPES = new Set(['sequence', 'parallel', 'branch', 'extends', 'prerequisite', 'evidence', 'contradicts', 'applies']);
+const BOARD_KINDS = new Set(['note', 'image', 'board']);
+const BOARD_IMAGE = /^!\[[^\]\r\n]*\]\(\/images\/[a-f0-9]{64}\.(?:png|jpg|gif|webp)\)$/;
 
 export class ValidationError extends Error {
   constructor(message) { super(message); this.name = 'ValidationError'; this.statusCode = 400; }
@@ -90,13 +92,19 @@ export function validateNotebook(value) {
 
   value.notes.forEach((note, i) => {
     const at = `notes[${i}]`;
-    object(note, at, ['id', 'topicId', 'title', 'content', 'type', 'status', 'tags', 'sources', 'createdAt', 'updatedAt', 'position']);
+    object(note, at, ['id', 'topicId', 'title', 'content', 'type', 'status', 'tags', 'sources', 'createdAt', 'updatedAt', 'position', 'board']);
     id(note.id, `${at}.id`);
     if (notes.has(note.id)) fail(`${at}.id`, '重复的笔记标识符');
     id(note.topicId, `${at}.topicId`);
     if (!topics.has(note.topicId)) fail(`${at}.topicId`, '主题不存在');
     string(note.title, `${at}.title`, 300);
     string(note.content, `${at}.content`, 120000, { empty: true });
+    if (own(note, 'board')) {
+      object(note.board, `${at}.board`, ['kind', 'parentId']);
+      enumeration(note.board.kind, `${at}.board.kind`, BOARD_KINDS);
+      if (own(note.board, 'parentId')) id(note.board.parentId, `${at}.board.parentId`);
+      if (note.board.kind === 'image' && !BOARD_IMAGE.test(note.content.trim())) fail(`${at}.content`, '图片卡片必须引用一张本地图片');
+    }
     enumeration(note.type, `${at}.type`, NOTE_TYPES);
     enumeration(note.status, `${at}.status`, NOTE_STATUSES);
     array(note.tags, `${at}.tags`, 50);
@@ -118,6 +126,23 @@ export function validateNotebook(value) {
     notes.set(note.id, note);
   });
 
+  // Check containment only after indexing all notes. A board may follow its children in a backup.
+  const checked = new Set();
+  for (const note of notes.values()) {
+    if (!note.board?.parentId || checked.has(note.id)) continue;
+    const chain = new Set();
+    let node = note;
+    while (node.board?.parentId && !checked.has(node.id)) {
+      const at = `notes[${node.id}].board.parentId`;
+      if (chain.has(node.id)) fail(at, '白板不能循环嵌套');
+      chain.add(node.id);
+      const parent = notes.get(node.board.parentId);
+      if (parent?.board?.kind !== 'board' || parent.topicId !== node.topicId) fail(at, '父白板必须是同一主题内的白板入口');
+      node = parent;
+    }
+    for (const key of chain) checked.add(key);
+  }
+
   value.links.forEach((link, i) => {
     const at = `links[${i}]`;
     object(link, at, ['id', 'topicId', 'from', 'to', 'type', 'label']);
@@ -131,6 +156,7 @@ export function validateNotebook(value) {
     const from = notes.get(link.from), to = notes.get(link.to);
     if (!from || !to) fail(at, '关系指向了不存在的笔记');
     if (from.topicId !== link.topicId || to.topicId !== link.topicId) fail(at, '关系不能跨主题');
+    if (from.board?.parentId !== to.board?.parentId) fail(at, '关系不能跨白板');
     enumeration(link.type, `${at}.type`, LINK_TYPES);
     optionalString(link, 'label', at, 500);
   });

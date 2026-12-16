@@ -33,7 +33,7 @@ function draftId(id) {
 function graphViewPreference(value) {
   let view;
   try { view = JSON.parse(value); } catch { invalid('关系图视图偏好必须为有效JSON。'); }
-  object(view, view?.version === 2 ? ['version', 'layout', 'positions', 'transform', 'structureKey', 'lockedIds'] : ['version', 'layout', 'positions', 'transform', 'lockedIds'], '关系图视图偏好');
+  object(view, view?.version === 2 ? ['version', 'layout', 'positions', 'transform', 'structureKey', 'lockedIds', 'sizes'] : ['version', 'layout', 'positions', 'transform', 'lockedIds'], '关系图视图偏好');
   if (![1,2].includes(view.version)) invalid('关系图视图偏好仅支持版本1或2。');
   if ((view.version===1&&!['columns','branches','sequence'].includes(view.layout))||(view.version===2&&view.layout!=='clean')) invalid('关系图视图布局无效。');
   if(view.version===2&&(typeof view.structureKey!=='string'||!view.structureKey.length||view.structureKey.length>100))invalid('关系图视图缺少有效的结构标识。');
@@ -46,6 +46,16 @@ function graphViewPreference(value) {
     object(point, ['x', 'y'], '关系图节点位置');
     for (const axis of ['x', 'y']) {
       if (!Number.isFinite(point[axis]) || Math.abs(point[axis]) > 1000000) invalid('关系图节点位置必须为绝对值不超过1000000的有限坐标。');
+    }
+  }
+  if (Object.hasOwn(view, 'sizes')) {
+    if (!view.sizes || typeof view.sizes !== 'object' || Array.isArray(view.sizes)) invalid('卡片尺寸必须为对象。');
+    for (const [id, size] of Object.entries(view.sizes)) {
+      if (!Object.hasOwn(positions, id)) invalid('卡片尺寸必须对应当前视图中的节点。');
+      object(size, ['width', 'height'], '卡片尺寸');
+      for (const axis of ['width', 'height']) {
+        if (!Number.isFinite(size[axis]) || size[axis] < 32 || size[axis] > 4096) invalid('卡片宽高必须为32至4096之间的有限数值。');
+      }
     }
   }
   if (Object.hasOwn(view, 'lockedIds')) {
@@ -61,6 +71,10 @@ function graphViewPreference(value) {
 }
 
 function preference(key, value) {
+  if (key === 'notes-board-grid-v1') {
+    if (value !== 'on' && value !== 'off') invalid('白板网格仅支持on或off。');
+    return;
+  }
   const graphView = typeof key === 'string' && GRAPH_VIEW_KEY.test(key);
   if (typeof key !== 'string' || (!graphView && key !== 'notes-pane-layout-v1' && !/^zhixu-layout-[A-Za-z0-9_-]{1,100}$/.test(key))) invalid('不支持该界面偏好。');
   if (typeof value !== 'string') invalid('界面偏好值必须为字符串。');
@@ -160,18 +174,22 @@ export class LocalStateStore {
   }
 
   async read() {
-    await this.queue;
-    const preferences = await this.#preferences();
-    const directory = await this.#directory('drafts');
-    const drafts = [];
-    for (const filename of (await fs.readdir(directory)).sort()) {
-      if (!filename.endsWith('.json')) continue;
-      const id = filename.slice(0, -5);
-      draftId(id);
-      const draft = validateDraft(await this.#readJSON(path.join(directory, filename), MAX_DRAFT_BYTES));
-      drafts.push({ id, draft });
-    }
-    return { preferences, drafts };
+    return this.#enqueue(async () => {
+      const preferences = await this.#preferences();
+      const directory = await this.#directory('drafts');
+      const drafts = [];
+      for (const filename of (await fs.readdir(directory)).sort()) {
+        if (!filename.endsWith('.json')) continue;
+        const id = filename.slice(0, -5);
+        draftId(id);
+        let raw;
+        try { raw = await this.#readJSON(path.join(directory, filename), MAX_DRAFT_BYTES); }
+        catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+        const draft = validateDraft(raw);
+        drafts.push({ id, draft });
+      }
+      return { preferences, drafts };
+    });
   }
 
   async savePreference(body) {

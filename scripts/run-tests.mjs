@@ -7,7 +7,7 @@ import { sourceInventory } from './prepare-release.mjs';
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workspace = await createTaskWorkspace('notes-tests');
-const copyRoot = path.join(workspace, 'project');
+const copyRoot = path.join(workspace, process.platform === 'win32' && workspace.length > 130 ? 'p' : 'project');
 await fs.mkdir(copyRoot);
 Object.assign(process.env, taskEnvironment(workspace));
 // The same reviewed public-source allowlist is used for tests and release candidates.
@@ -20,8 +20,9 @@ for (const entry of sourceFiles) {
 const tests = (await fs.readdir(path.join(copyRoot, 'tests'))).filter(name => name.endsWith('.test.mjs')).sort();
 console.log(`Independent test workspace: ${workspace}`);
 await fs.writeFile(path.join(workspace, 'manifest.json'), JSON.stringify({ appRoot, copyRoot, tests, copied: sourceFiles, excludes: ['data', 'runtime', '_workspace', '成果产出'] }, null, 2));
+const nestedTasksRoot = path.join(copyRoot, '_workspace', process.platform === 'win32' && copyRoot.length > 140 ? 't' : 'tasks');
 const child = spawn(process.execPath, ['--test', ...tests.map(name => path.join(copyRoot, 'tests', name))], {
-  cwd: copyRoot, env: { ...taskEnvironment(workspace), NOTES_WORKSPACE_ROOT: path.join(copyRoot, '_workspace', 'tasks') }, stdio: ['ignore', 'pipe', 'pipe']
+  cwd: copyRoot, env: { ...taskEnvironment(workspace), NOTES_WORKSPACE_ROOT: nestedTasksRoot }, stdio: ['ignore', 'pipe', 'pipe']
 });
 let stdout = '', stderr = '';
 child.stdout.on('data', chunk => { stdout += chunk; process.stdout.write(chunk); });

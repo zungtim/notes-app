@@ -7,8 +7,8 @@ const edge = (id, from, to, type = 'applies', extra = {}) => ({ id, from, to, ty
 const node = (id, x, y) => ({ id, x, y });
 const routes = (nodes, links) => routeGraphEdges({ nodes, links, nodeWidth: 244, nodeHeight: 108 });
 const segmentIntersects = (a, b, r) => Math.abs(a.y - b.y) < .01
-  ? a.y > r.y && a.y < r.y + 108 && Math.max(a.x, b.x) > r.x && Math.min(a.x, b.x) < r.x + 244
-  : a.x > r.x && a.x < r.x + 244 && Math.max(a.y, b.y) > r.y && Math.min(a.y, b.y) < r.y + 108;
+  ? a.y > r.y && a.y < r.y + (r.height ?? 108) && Math.max(a.x, b.x) > r.x && Math.min(a.x, b.x) < r.x + (r.width ?? 244)
+  : a.x > r.x && a.x < r.x + (r.width ?? 244) && Math.max(a.y, b.y) > r.y && Math.min(a.y, b.y) < r.y + (r.height ?? 108);
 function assertGeometry(route, nodes, endpoints = []) {
   assert.ok(route && route.path && !/NaN|Infinity|undefined/.test(route.path));
   assert.equal(route.obstructed, false);
@@ -20,9 +20,49 @@ function assertGeometry(route, nodes, endpoints = []) {
   }
   if (route.labelVisible) {
     const box = { x: route.label.x - route.labelWidth / 2, y: route.label.y - route.labelHeight / 2, right: route.label.x + route.labelWidth / 2, bottom: route.label.y + route.labelHeight / 2 };
-    for (const r of nodes) assert.ok(!(box.x < r.x + 244 && box.right > r.x && box.y < r.y + 108 && box.bottom > r.y), 'Label avoids ' + r.id);
+    for (const r of nodes) assert.ok(!(box.x < r.x + (r.width ?? 244) && box.right > r.x && box.y < r.y + (r.height ?? 108) && box.bottom > r.y), 'Label avoids ' + r.id);
   }
 }
+
+test('A resized note uses its actual boundary and the target’s inset on both axes', () => {
+  const a = { ...node('a', 0, 0), width: 300, height: 248 };
+  const b = { ...node('b', 60, 420), width: 180, height: 96 };
+  const links = [edge('ab', 'a', 'b', 'prerequisite')];
+  const result = routeGraphEdges({ nodes: [a, b], links, nodeWidth: 300, nodeHeight: 168 });
+  assert.deepEqual(result.get('ab').points, [{x:150,y:248}, {x:150,y:416}]);
+  const c = { ...node('c', 470, 62), width: 440, height: 124 };
+  const reverse = routes([a,c], [edge('ca','c','a','parallel')]).get('ca');
+  assert.deepEqual(reverse.points, [{x:470,y:124}, {x:304,y:124}]);
+});
+
+test('Straightening and spread use each card’s own safe attachment interval', () => {
+  const nodes = [{...node('small',0,100),width:170,height:88}, {...node('tall',620,0),width:360,height:420}];
+  const links = [edge('ab','small','tall','applies')];
+  const options = { nodes, links, nodeWidth:300, nodeHeight:168, spreadConnections:true };
+  const direct = routeGraphEdges(options).get('ab');
+  assert.equal(direct.points.length,2);
+  assert.ok(direct.points[0].y >= 116 && direct.points[0].y <= 172);
+  const more = ['prerequisite','extends','parallel'].map(type=>edge(type,'small','tall',type));
+  const result = routeGraphEdges({...options,links:[...links,...more]});
+  assert.equal(result.size,4);
+  assert.equal(new Set([...result.values()].map(r=>r.points[0].y)).size,4);
+  for (const route of result.values()) {
+    assertGeometry(route,nodes);
+    assert.ok(route.points[0].y >= 116 && route.points[0].y <= 172);
+  }
+});
+
+test('The extra area of a resized image blocks routes, their labels and leaders', () => {
+  const nodes=[node('a',0,250),node('b',1340,250),{...node('image',485,30),width:490,height:440}];
+  const links=[edge('ab','a','b','extends',{labelWidth:122,labelHeight:38})];
+  const before=structuredClone({nodes,links}),route=routes(nodes,links).get('ab');
+  assertGeometry(route,nodes);
+  assert.ok(route.points.length>2);assert.equal(route.labelVisible,true);
+  const leader=route.labelLeader||[];
+  for(let i=1;i<leader.length;i++)assert.ok(!segmentIntersects(leader[i-1],leader[i],nodes[2]));
+  assert.deepEqual({nodes,links},before);
+  assert.deepEqual(routes(nodes.toReversed(),links).get('ab'),route);
+});
 
 test('Aligned short vertical and horizontal connections stay straight', () => {
   for (const nodes of [[node('a', 0, 0), node('b', 0, 150)], [node('a', 0, 0), node('b', 320, 0)]]) {

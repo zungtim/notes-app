@@ -1,6 +1,7 @@
 param(
   [switch]$NoOpen,
-  [ValidateRange(1, 65535)][int]$Port = 4317
+  [ValidateRange(1, 65535)][int]$Port = 4317,
+  [ValidateRange(0, 2147483647)][int]$DesktopPid = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,6 +11,14 @@ $serverFile = Join-Path $appDirectory 'src\server.mjs'
 $runtimeDirectory = Join-Path $appDirectory 'runtime'
 $address = "http://127.0.0.1:$Port"
 $launcherLock = $null
+
+function Open-Notebook([string]$Url) {
+  if ($DesktopPid -gt 0) {
+    # The long-lived Node child may inherit standard handles. Return the port
+    # via the launcher's exit code instead of waiting for redirected EOF.
+    exit (100000 + ([uri]$Url).Port)
+  } elseif (-not $NoOpen) { Start-Process -FilePath $Url }
+}
 
 function Get-AppHealth {
   param([string]$TargetAddress = $address)
@@ -59,14 +68,14 @@ try {
     } catch { }
     if ($null -ne $matchingExistingAddress) {
       Write-Host "Learning notebook is already running: $matchingExistingAddress"
-      if (-not $NoOpen) { Start-Process -FilePath $matchingExistingAddress }
+      Open-Notebook $matchingExistingAddress
       exit 0
     }
   }
 
   if ($null -ne (Get-AppHealth)) {
     Write-Host "Learning notebook is already running: $address"
-    if (-not $NoOpen) { Start-Process -FilePath $address }
+    Open-Notebook $address
     exit 0
   }
   if (Test-ListeningPort) { throw "Port $Port belongs to another service. Use launch.ps1 -Port <another-port> or stop that service yourself." }
@@ -91,10 +100,12 @@ try {
   $stdoutPath = Join-Path $runtimeDirectory 'server-output.log'
   $stderrPath = Join-Path $runtimeDirectory 'server-error.log'
   $previousPort = $env:PORT
+  $previousDesktop = $env:NOTES_DESKTOP_OWNER
   try {
     $env:PORT = [string]$Port
+    $env:NOTES_DESKTOP_OWNER = [string]$DesktopPid
     $serviceProcess = Start-Process -FilePath $nodeBinary -ArgumentList ('"' + $serverFile + '"') -WorkingDirectory $appDirectory -WindowStyle Hidden -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath -PassThru
-  } finally { $env:PORT = $previousPort }
+  } finally { $env:PORT = $previousPort; $env:NOTES_DESKTOP_OWNER = $previousDesktop }
 
   $startedAt = $serviceProcess.StartTime.ToUniversalTime().ToString('o')
   $record = @{ pid = $serviceProcess.Id; nodePath = $nodeBinary; serverPath = $serverFile; appRoot = $appDirectory; port = $Port; startedAt = $startedAt }
@@ -111,9 +122,12 @@ try {
 
   Write-Host "Learning notebook is running: $address"
   Write-Host "Data: $(Join-Path $appDirectory 'data\notebook.json')"
-  if (-not $NoOpen) { Start-Process -FilePath $address }
+  Open-Notebook $address
   exit 0
 } catch {
+  if ($DesktopPid -gt 0) {
+    $_.Exception.Message | Set-Content -LiteralPath (Join-Path $runtimeDirectory 'desktop-launch-error.log') -Encoding UTF8
+  }
   Write-Host "Launch failed: $($_.Exception.Message)" -ForegroundColor Red
   exit 1
 } finally {

@@ -34,7 +34,14 @@ export async function createTaskWorkspace(label = 'notes-test') {
   const base = assertWorkspacePath(process.env.NOTES_WORKSPACE_ROOT || path.join(workspaceRoot, 'tasks'));
   await fs.mkdir(base, { recursive: true });
   assertWorkspacePath(base);
-  const name = `${new Date().toISOString().replace(/[:.]/g, '-')}-${label}-${randomUUID().slice(0, 8)}`;
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  const suffix = randomUUID().slice(0, 8);
+  let name = `${stamp}-${label}-${suffix}`;
+  if (process.platform === 'win32' && path.join(base, name).length > 170) {
+    const budget = 170 - base.length - suffix.length - 3;
+    const shortLabel = budget > 0 ? label.slice(0, budget).replace(/-+$/, '') : '';
+    name = shortLabel ? `${shortLabel}-${suffix}` : `t-${suffix}`;
+  }
   const workspace = assertWorkspacePath(path.join(base, name));
   await fs.mkdir(workspace);
   for (const part of ['tmp', 'cache', 'logs', 'artifacts']) await fs.mkdir(path.join(workspace, part));
@@ -54,6 +61,6 @@ export function taskEnvironment(workspace) {
     NODE_COMPILE_CACHE: path.join(cache, 'node'), PLAYWRIGHT_BROWSERS_PATH: path.join(cache, 'playwright'),
     PYTHONPYCACHEPREFIX: path.join(cache, 'python'), PIP_CACHE_DIR: path.join(cache, 'pip'),
     MPLCONFIGDIR: path.join(cache, 'matplotlib'), JUPYTER_RUNTIME_DIR: path.join(cache, 'jupyter'),
-    NOTES_TEST_ARTIFACTS: path.join(workspace, 'artifacts'), CODEX_TASK_WORKDIR: workspace
+    NOTES_TEST_ARTIFACTS: path.join(workspace, 'artifacts')
   };
 }

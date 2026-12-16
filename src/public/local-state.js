@@ -1,6 +1,6 @@
 const LEGACY_DRAFT_KEY = 'zhixu-draft-v1';
 const PANE_KEY = 'notes-pane-layout-v1';
-const preferenceKey = key => key === PANE_KEY || /^zhixu-layout-[A-Za-z0-9_-]+$/.test(key) || /^notes-graph-(?:view|context)-[A-Za-z0-9_-]{1,220}$/.test(key);
+const preferenceKey = key => key === PANE_KEY || key === 'notes-board-grid-v1' || /^zhixu-layout-[A-Za-z0-9_-]+$/.test(key) || /^notes-graph-(?:view|context)-[A-Za-z0-9_-]{1,220}$/.test(key);
 
 export function cleanExportLabel(text) {
   const deviceName = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;

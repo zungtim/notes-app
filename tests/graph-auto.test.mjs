@@ -1146,3 +1146,260 @@ test('An expanded clean hierarchy starts with its foundational card instead of a
   assert.deepEqual(calls.views, [{ view: graph.getViewState(), viewKey: 'synthetic:upper-branches' }]);
   assert.deepEqual(notebook, snapshot);
 });
+
+function interactiveRelationHost({ readOnly = false } = {}) {
+  const { graph, calls } = paintedDragHost();
+  const events = { connects: [], edgeSelects: [], nodeMenus: [], connectionChanges: [], interactions: 0 };
+  Object.assign(graph, {
+    readOnly,
+    activeEdgeId: null,
+    activeMenuNodeId: null,
+    dragConnect: null,
+    draftEdgeLayer: new DragSvg('g'),
+    banner: { hidden: true },
+    bannerText: { textContent: '' },
+    startConnect: KnowledgeGraph.prototype.startConnect,
+    cancelConnect: KnowledgeGraph.prototype.cancelConnect,
+    nodeMenuAnchor: KnowledgeGraph.prototype.nodeMenuAnchor,
+    setActiveMenuNode: KnowledgeGraph.prototype.setActiveMenuNode,
+    callbacks: {
+      ...graph.callbacks,
+      onConnect: payload => events.connects.push(payload),
+      onEdgeSelect: payload => events.edgeSelects.push(payload),
+      onNodeMenu: payload => events.nodeMenus.push(payload),
+      onConnectionChange: payload => events.connectionChanges.push(payload),
+      onInteractionStart: () => { events.interactions++; },
+    },
+  });
+  return { graph, calls, events };
+}
+
+function resizeFixture(t) {
+  const oldDocument = globalThis.document;
+  globalThis.document = { createElementNS: (_, tag) => new DragSvg(tag) };
+  t.after(()=>{globalThis.document = oldDocument;});
+  const host=interactiveRelationHost(), {graph}=host;
+  graph.notes[0].content='验证纵向展开时保留完整正文，且不改变笔记内容。'.repeat(20);
+  graph.positions.set('b',{x:0,y:510});
+  graph.restoreView(graph.getViewState());
+  const event=(axis,x=0,y=0)=>({button:0,pointerId:11,clientX:100+x,clientY:100+y,preventDefault(){},
+    target:{closest:selector=>selector==='[data-resize]'?{dataset:{resize:axis}}:selector==='[data-node-id]'?{dataset:{nodeId:'a'}}:null}});
+  return {...host,event};
+}
+
+test('Height, width and corner gestures reroute live at zoom, save once and undo without touching notebook geometry',t=>{
+  const {graph,event,calls}=resizeFixture(t);
+  const before=structuredClone({notes:graph.notes,links:graph.links,positions:graph.getPositions(),camera:graph.transform});
+  const initial=graph.getViewState();
+  assert.equal(initial.sizes,undefined);
+  assert.deepEqual(graph.nodeLayer.children[0].children.filter(c=>c.dataset.resize).map(c=>c.dataset.resize),['x','y','xy']);
+  graph.onPointerDown(event('y'));graph.onPointerMove(event('y',55,25));
+  assert.equal(graph.routes.get('ab').points[0].y,218);
+  assert.equal(calls.views.length,0);
+  graph.onPointerUp(event('y',60,40));
+  assert.equal(calls.views.length,1);
+  assert.equal(graph.routes.get('ab').points[0].y,248);
+  assert.deepEqual(graph.getCardSize('a'),{width:300,height:248});
+  const excerpt=graph.nodeLayer.querySelectorAll('foreignObject')[0];
+  assert.ok(Number(excerpt.attributes.get('height'))>=120);
+  assert.ok(excerpt.children[0].text.startsWith('验证纵向展开'));
+  graph.onPointerDown(event('x'));graph.onPointerUp(event('x',30,-90));
+  assert.deepEqual(graph.getCardSize('a'),{width:360,height:248});
+  graph.onPointerDown(event('xy'));graph.onPointerUp(event('xy',30,35));
+  assert.deepEqual(graph.getCardSize('a'),{width:420,height:318});
+  assert.deepEqual(graph.portWorldPoint('a','bottom'),{x:210,y:318,dx:0,dy:1,side:'bottom'});
+  assert.equal(graph.hitTestNodeWorld({x:412,y:315}), 'a');
+  assert.equal(graph.graphBounds().maxX,420);
+  assert.deepEqual(graph.nodeMenuAnchor('a'),{x:205,y:18});
+  assert.equal(calls.positionChange,0);assert.equal(calls.select,0);assert.equal(calls.views.length,3);
+  assert.deepEqual({notes:graph.notes,links:graph.links,positions:graph.getPositions(),camera:graph.transform},before);
+  assert.equal(graph.resetCardSize('a'),true);assert.equal(graph.getViewState().sizes,undefined);
+  graph.onKeyDown({key:'z',ctrlKey:true,preventDefault(){},target:{}});
+  assert.deepEqual(graph.getCardSize('a'),{width:420,height:318});
+  assert.equal(graph.undoLayout(),true);assert.equal(graph.undoLayout(),true);assert.equal(graph.undoLayout(),true);
+  assert.deepEqual(graph.getViewState(),initial);
+});
+
+test('Resize cancellation, Escape and scope changes never leak an intermediate size',t=>{
+  const {graph,event,calls}=resizeFixture(t);
+  graph.onPointerDown(event('xy'));graph.onPointerUp(event('xy',20,20));
+  const before=graph.getViewState(),route=graph.routes.get('ab').path;
+  for(const escape of [false,true]) {
+    graph.onPointerDown(event('xy'));graph.onPointerMove(event('xy',60,65));
+    if(escape)graph.onKeyDown({key:'Escape',target:{}});else graph.onPointerUp(event('xy'),true);
+    assert.deepEqual(graph.getViewState(),before);assert.equal(graph.routes.get('ab').path,route);
+    assert.equal(calls.views.length,1);
+  }
+  const original={notes:graph.notes,links:graph.links,viewKey:graph.viewKey};
+  graph.onPointerDown(event('y'));graph.onPointerMove(event('y',0,70));
+  graph.setData({viewKey:'empty:other'});
+  graph.setData(original);
+  assert.deepEqual(graph.getViewState(),before);
+  graph.setReadOnly(true);
+  assert.equal(graph.nodeLayer.querySelectorAll('g').some(c=>c.dataset.resize),false);
+  graph.onPointerDown(event('x'));assert.equal(graph.pointer,null);
+});
+
+test('View sizes remain sparse, independent by scope and pruned on removal, including placement after a drop',()=>{
+  const {graph,calls}=graphHost('clean'),notebook=freeze(syntheticNotebook(4));
+  const opts={...notebook,viewKey:'sample:1'};
+  graph.setData(opts);const view=graph.getViewState();
+  const sizes={n00:{width:465,height:328},n01:{width:'NaN',height:-50},ghost:{width:550,height:220}};
+  const opened=graphHost('clean').graph;
+  opened.setData({...opts,savedView:{...view,sizes}});
+  assert.deepEqual(opened.getViewState().sizes,{n00:sizes.n00});
+  assert.deepEqual(opened.getPositions(),view.positions);
+  opened.setData({...opts,viewKey:'sample:2'});assert.equal(opened.getViewState().sizes,undefined);
+  opened.setData(opts);assert.deepEqual(opened.getViewState().sizes,{n00:sizes.n00});
+  opened.setData({...opts,notes:notebook.notes.slice(1),links:[]});assert.equal(opened.getViewState().sizes,undefined);
+  graph.svg.getBoundingClientRect=()=>({left:45,top:64});graph.transform={x:32,y:5,scale:.5};
+  const p=graph.screenToWorld(97,99);assert.deepEqual(p,{x:40,y:60});
+  assert.equal(graph.setCardPosition('n01',p),true);assert.equal(graph.setCardPosition('missing',p),false);
+  assert.deepEqual(calls.views.at(-1).view.positions,{...view.positions,n01:p});
+});
+
+test('First card placed at a chosen world point preserves the panned empty board camera, unlike toolbar insertion',()=>{
+  for(const preserveCamera of [true,false]){
+    const {graph,calls}=graphHost('clean');
+    graph.setData({viewKey:'sample:empty'});
+    graph.transform={x:43,y:12,scale:.67};
+    graph.setData({viewKey:'sample:empty',...syntheticNotebook(1),preserveCamera});
+    assert.equal(calls.readable,preserveCamera?0:1);
+    if(preserveCamera){
+      assert.equal(graph.setCardPosition('n00',{x:80,y:35}),true);
+      assert.deepEqual(calls.views.at(-1).view.transform,{x:43,y:12,scale:.67});
+      assert.equal(graph.viewMode,'manual');
+    }
+  }
+});
+
+test('Board cards render only local images, child counts, and a single text excerpt for generated titles',t=>{
+  const {graph}=resizeFixture(t);
+  const url=`/images/${'a'.repeat(64)}.png`;
+  Object.assign(graph.notes[0],{board:{kind:'image'},boardImageUrl:url});
+  Object.assign(graph.notes[1],{board:{kind:'board'},boardCount:5});
+  graph.render();assert.equal(graph.nodeLayer.querySelectorAll('image')[0].attributes.get('href'),url);
+  assert.ok(graph.nodeLayer.querySelectorAll('text').some(n=>n.text==='5 张卡片'));
+  graph.notes[0].boardImageUrl='https://invalid.example/not-local.png';
+  Object.assign(graph.notes[1],{board:{kind:'note'},title:'今日观察',content:'今日观察：有两组不同结果。'});
+  graph.render();assert.equal(graph.nodeLayer.querySelectorAll('image').length,0);
+  assert.equal(graph.nodeLayer.children[1].querySelectorAll('tspan').length,0);
+  assert.equal(graph.nodeLayer.querySelectorAll('foreignObject')[0].children[0].text,graph.notes[1].content);
+  const vars={};graph.root.style.setProperty=(k,v)=>{vars[k]=v;};
+  graph.transform={x:54,y:89,scale:.5};graph.applyTransform();
+  assert.deepEqual(vars,{'--kg-grid-size':'12px','--kg-grid-major':'60px','--kg-grid-x':'54px','--kg-grid-y':'89px'});
+  assert.equal(graph.setGridVisible(false),false);assert.equal(graph.setGridVisible(true),true);
+});
+
+test('Four styles retain all eight captions, endpoints, labels and original edge identities',t=>{
+  const {graph}=resizeFixture(t);
+  const styles=new Set();
+  for(const [type,config] of Object.entries(GRAPH_RELATIONS)){
+    graph.links[0].type=type;graph.links[0].label='测试说明'.repeat(60);graph.render();
+    const g=graph.edgeLayer.children[0],stroke=g.children[1].attributes;
+    assert.equal(g.dataset.relation,type);assert.equal(g.dataset.linkId,'ab');
+    assert.ok(g.dataset.detail.includes(`${config.label} · ${graph.links[0].label}`));
+    assert.equal(stroke.has('marker-end'),type!=='parallel');
+    styles.add([stroke.get('stroke'),stroke.get('stroke-dasharray'),stroke.has('marker-end')].join(':'));
+    if(['sequence','branch','evidence','contradicts'].includes(type))assert.equal(stroke.get('stroke'),GRAPH_RELATIONS.extends.color);
+  }
+  assert.equal(styles.size,4);
+});
+
+test('legacy captions remain available on hover and in the full relationship view',t=>{
+  const {graph}=resizeFixture(t);
+  graph.links[0].type='evidence';graph.links[0].label='';
+  const original=structuredClone(graph.links);
+  graph.render();
+  assert.equal(graph.edgeLayer.children.length,1);
+  assert.ok(graph.edgeLayer.children[0].dataset.detail.includes('依据'));
+  assert.equal(graph.edgeLabelLayer.children.length,0);
+  graph.setShowAuxiliary(true);
+  assert.equal(graph.edgeLabelLayer.children.length,1);
+  assert.deepEqual(graph.links,original);
+});
+
+test('Editable cards render one top-right menu trigger instead of four edge ports and open menu without moving cards', () => {
+  const oldDocument = globalThis.document;
+  globalThis.document = { createElementNS: (_, tag) => new DragSvg(tag) };
+  try {
+    const { graph, calls, events } = interactiveRelationHost();
+    graph.render();
+    const ports = graph.nodeLayer.children.flatMap(node => node.children.filter(child => child.attributes.has('data-port-node')));
+    assert.equal(ports.length, 0, 'Cards no longer render four edge connection ports');
+    const triggers = graph.nodeLayer.children.flatMap(node => node.children.filter(child => child.attributes.has('data-node-menu')));
+    assert.equal(triggers.length, 2, 'Each editable card renders one compact top-right menu trigger');
+    assert.equal(triggers[0].attributes.get('data-node-menu'), 'a');
+
+    const beforeA = { ...graph.positions.get('a') };
+    graph.onPointerDown({
+      button: 0, pointerId: 71, clientX: 145, clientY: 12,
+      target: { closest: selector => selector === '[data-node-menu]' ? { dataset: { nodeMenu: 'a' } } : null },
+      preventDefault() {},
+    });
+    assert.ok(!graph.pointer, 'Opening card menu never starts dragging the card');
+    assert.equal(events.nodeMenus.length, 1);
+    assert.equal(events.nodeMenus[0].nodeId, 'a');
+    assert.ok(Number.isFinite(events.nodeMenus[0].anchor.x) && Number.isFinite(events.nodeMenus[0].anchor.y));
+    assert.deepEqual(graph.positions.get('a'), beforeA);
+    assert.equal(calls.positionChange, 0);
+  } finally { globalThis.document = oldDocument; }
+});
+
+test('Card menu connect action enters deferred click-to-connect mode with live preview and edge click opens editor', () => {
+  const oldDocument = globalThis.document;
+  globalThis.document = { createElementNS: (_, tag) => new DragSvg(tag) };
+  try {
+    const { graph, events } = interactiveRelationHost();
+    graph.render();
+    assert.equal(graph.startConnect('a', null, { deferType: true }), true);
+    assert.ok(graph.connecting && graph.connecting.from === 'a' && graph.connecting.deferred === true);
+    assert.equal(graph.banner.hidden, false);
+
+    // Hovering toward card B updates live preview line
+    graph.onPointerMove({ pointerId: 81, clientX: 340, clientY: 160, target: { closest: () => null } });
+    assert.equal(graph.connecting.targetId, 'b');
+    assert.ok(graph.draftEdgeLayer.children.length >= 4);
+
+    // Selecting target card completes deferred connection
+    graph.selectNode('b');
+    assert.equal(graph.connecting, null);
+    assert.equal(events.connects.length, 1);
+    assert.deepEqual({ from: events.connects[0].from, to: events.connects[0].to, deferred: events.connects[0].deferred }, { from: 'a', to: 'b', deferred: true });
+
+    // Clicking an edge emits onEdgeSelect with linkId and representedIds
+    const edgeTarget = {
+      classList: { contains: name => name === 'kg-edge' },
+      dataset: { linkId: 'ab', representedLinkIds: '["seq-ab"]' },
+      focus() {},
+    };
+    graph.onPointerDown({
+      button: 0, pointerId: 82, clientX: 210, clientY: 95,
+      target: { closest: selector => selector.includes('.kg-edge') ? edgeTarget : null },
+      preventDefault() {},
+    });
+    assert.equal(events.edgeSelects.length, 1);
+    assert.deepEqual(events.edgeSelects[0], { linkId: 'ab', representedIds: ['seq-ab'], anchor: { x: 210, y: 95 } });
+  } finally { globalThis.document = oldDocument; }
+});
+
+test('Read-only mode hides card action triggers and refuses menu or connection gestures', () => {
+  const oldDocument = globalThis.document;
+  globalThis.document = { createElementNS: (_, tag) => new DragSvg(tag) };
+  try {
+    const { graph, events } = interactiveRelationHost({ readOnly: true });
+    graph.render();
+    const ports = graph.nodeLayer.children.flatMap(node => node.children.filter(child => child.attributes.has('data-port-node')));
+    const triggers = graph.nodeLayer.children.flatMap(node => node.children.filter(child => child.attributes.has('data-node-menu')));
+    assert.equal(ports.length, 0);
+    assert.equal(triggers.length, 0, 'Read-only preview renders no card action triggers');
+    assert.equal(graph.startConnect('a', null, { deferType: true }), false);
+    graph.onPointerDown({
+      button: 0, pointerId: 91, clientX: 145, clientY: 12,
+      target: { closest: selector => selector === '[data-node-menu]' ? { dataset: { nodeMenu: 'a' } } : null },
+      preventDefault() {},
+    });
+    assert.equal(events.nodeMenus.length, 0);
+    assert.equal(events.connects.length, 0);
+  } finally { globalThis.document = oldDocument; }
+});

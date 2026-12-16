@@ -79,3 +79,23 @@ test('release rejects symlinked source entries', async t => {
   catch (error) { if (error.code === 'EPERM') { t.skip('OS did not allow test symlink creation.'); return; } throw error; }
   await assert.rejects(sourceInventory(root), /symlinks|junctions/);
 });
+
+test('deeply nested task workspace roots keep generated folder names compact', async () => {
+  const outer = await createTaskWorkspace('deep-root');
+  const deepBase = path.join(outer, 'release-source-candidate', '_workspace', 'tasks');
+  await fs.mkdir(deepBase, { recursive: true });
+  const previous = process.env.NOTES_WORKSPACE_ROOT;
+  try {
+    process.env.NOTES_WORKSPACE_ROOT = deepBase;
+    const nested = await createTaskWorkspace('nested-validation-suite');
+    assert.ok(nested.startsWith(deepBase + path.sep));
+    const leaf = path.basename(nested);
+    if (process.platform === 'win32' && path.join(deepBase, `20260101T000000Z-nested-validation-suite-12345678`).length > 170) {
+      assert.ok(leaf.length <= 24, `Expected compact folder name on Windows deep root, got ${leaf}`);
+    }
+    const env = taskEnvironment(nested);
+    assert.ok(env.NOTES_TEST_ARTIFACTS.startsWith(nested + path.sep));
+  } finally {
+    if (previous === undefined) delete process.env.NOTES_WORKSPACE_ROOT; else process.env.NOTES_WORKSPACE_ROOT = previous;
+  }
+});

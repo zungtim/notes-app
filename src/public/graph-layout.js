@@ -10,6 +10,24 @@ const modeName = mode => mode === 'clean' ? 'clean' : mode === 'sequence' ? 'seq
 
 const readingCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
 
+// Per-view sizes are geometry only. Keep them out of layoutSignature so a
+// resize never invalidates a saved manual arrangement or a relation identity.
+function cardSizes(ids, options) {
+  const width = positive(options.nodeWidth, 244, 20), height = positive(options.nodeHeight, 108, 20);
+  const sizes = new Map(), overrides = options.sizes;
+  let variableSizes = false;
+  for (const id of ids) {
+    const size = overrides instanceof Map ? overrides.get(id) : overrides && Object.hasOwn(overrides, id) ? overrides[id] : null;
+    const resolved = {
+      width: size?.width > 0 ? positive(size.width, width, 20) : width,
+      height: size?.height > 0 ? positive(size.height, height, 20) : height,
+    };
+    sizes.set(id, resolved);
+    if (resolved.width !== width || resolved.height !== height) variableSizes = true;
+  }
+  return { sizes, variableSizes, width, height };
+}
+
 // Labels reserve the same world-space rectangle that the renderer draws.
 export function relationLabelGeometry(value) {
   const text = String(value || '').replace(/\s+/g, ' ').trim();
@@ -174,12 +192,20 @@ export function cleanGraphPlan(notes = [], links = []) {
   return { primaryLinks, auxiliaryLinks, sequenceOrder: baseSequence };
 }
 
-function cardGrid(ids, settings, top = 0) {
-  const { nodeWidth, nodeHeight, columnGap, rowGap } = settings;
-  return new Map(ids.map((id, i) => [id, {
-    x: i % 3 * (nodeWidth + columnGap),
-    y: top + Math.floor(i / 3) * (nodeHeight + Math.max(80, rowGap)),
-  }]));
+function cardGrid(ids, settings, top = 0, snake = false) {
+  const { sizes, columnGap, rowGap } = settings;
+  const column = i => snake && Math.floor(i / 3) % 2 ? 2 - i % 3 : i % 3;
+  const widths = [0, 0, 0];
+  ids.forEach((id, i) => { widths[column(i)] = Math.max(widths[column(i)], sizes.get(id).width); });
+  const xs = [0, widths[0] + columnGap, widths[0] + widths[1] + 2 * columnGap];
+  const positions = new Map();
+  let y = top, tallest = 0;
+  ids.forEach((id, i) => {
+    if (i && i % 3 === 0) { y += tallest + Math.max(80, rowGap); tallest = 0; }
+    positions.set(id, { x: xs[column(i)], y });
+    tallest = Math.max(tallest, sizes.get(id).height);
+  });
+  return positions;
 }
 
 function logicHierarchy(graph, notes, navigation, sourceLinks) {
@@ -344,9 +370,9 @@ function moduleHeadingLayout(notes, links, graph, settings) {
   const supporting = members.filter(id => !connected.has(id)).sort((a, b) =>
     hierarchy.readingOrder.get(a) - hierarchy.readingOrder.get(b) || compare(a, b));
   const supportTop = Object.keys(positions).length
-    ? Math.max(...Object.values(positions).map(point => point.y)) + settings.nodeHeight + Math.max(80, settings.rowGap) : 0;
+    ? Math.max(...Object.entries(positions).map(([id, point]) => point.y + settings.sizes.get(id).height)) + Math.max(80, settings.rowGap) : 0;
   for (const [id, position] of cardGrid(supporting, localSettings, supportTop)) positions[id] = position;
-  const headingSpace = settings.nodeHeight + Math.max(80, settings.rowGap);
+  const headingSpace = settings.sizes.get(owner).height + Math.max(80, settings.rowGap);
   return Object.fromEntries(graph.ids.map(id => [id, id === owner
     ? { x: settings.originX, y: settings.originY }
     : { x: Math.round((positions[id].x + settings.originX) * 1000) / 1000,
@@ -362,7 +388,8 @@ function cleanLayout(notes, links, graph, settings) {
     const coreIds=new Set(core.map(note=>String(note.id)));
     const coreLinks=links.filter(link=>coreIds.has(String(link.from))&&coreIds.has(String(link.to)));
     const positions=cleanLayout(core,coreLinks,graphInput(core,coreLinks),settings);
-    const values=Object.values(positions),left=Math.min(...values.map(p=>p.x)),right=Math.max(...values.map(p=>p.x));
+    const left=Math.min(...Object.values(positions).map(p=>p.x));
+    const right=Math.max(...Object.entries(positions).map(([id,p])=>p.x+settings.sizes.get(id).width));
     const gap=Math.max(200,settings.columnGap),lanes={before:[],after:[]};
     for(const note of context){
       const id=String(note.id),prior=links.some(e=>String(e.from)===id&&coreIds.has(String(e.to))&&e.type==='prerequisite');
@@ -375,9 +402,10 @@ function cleanLayout(notes, links, graph, settings) {
         const id=String(note.id),neighbors=links.flatMap(e=>String(e.from)===id&&coreIds.has(String(e.to))?[String(e.to)]:String(e.to)===id&&coreIds.has(String(e.from))?[String(e.from)]:[]);
         const ys=neighbors.map(other=>positions[other].y).sort((a,b)=>a-b);
         let y=ys.length?ys[Math.floor(ys.length/2)]:settings.originY;
-        while(occupied.some(other=>Math.abs(other-y)<settings.nodeHeight+settings.rowGap))y+=settings.nodeHeight+settings.rowGap;
-        occupied.push(y);
-        positions[id]={x:side==='before'?left-settings.nodeWidth-gap:right+settings.nodeWidth+gap,y};
+        const {width,height}=settings.sizes.get(id);
+        while(occupied.some(other=>y<other.bottom+settings.rowGap&&other.top<y+height+settings.rowGap))y+=height+settings.rowGap;
+        occupied.push({top:y,bottom:y+height});
+        positions[id]={x:side==='before'?left-width-gap:right+gap,y};
       }
     }
     return positions;
@@ -397,20 +425,16 @@ function cleanLayout(notes, links, graph, settings) {
 function sequenceComponent(graph, settings) {
   const order = sequenceOrder(graph);
   if (!order.length) return null;
-  const { nodeWidth: width, nodeHeight: height, columnGap, rowGap, originX, originY } = settings;
+  const { sizes, columnGap, rowGap, originX, originY } = settings;
   const main = new Set(order), auxiliary = graph.ids.filter(id => !main.has(id));
-  const mainX = auxiliary.length ? width + columnGap : 0;
+  const mainX = auxiliary.length ? Math.max(...auxiliary.map(id => sizes.get(id).width)) + columnGap : 0;
   const positions = new Map();
-  for (let i = 0; i < auxiliary.length; i++) positions.set(auxiliary[i], {
-    x: 0, y: i * (height + rowGap),
-  });
-  for (let i = 0; i < order.length; i++) {
-    const row = Math.floor(i / 3), column = row % 2 ? 2 - i % 3 : i % 3;
-    positions.set(order[i], {
-      x: mainX + column * (width + columnGap),
-      y: row * (height + Math.max(80, rowGap)),
-    });
+  let y = 0;
+  for (const id of auxiliary) {
+    positions.set(id, { x: 0, y });
+    y += sizes.get(id).height + rowGap;
   }
+  for (const [id, p] of cardGrid(order, settings, 0, true)) positions.set(id, { x: mainX + p.x, y: p.y });
   return Object.fromEntries([...positions].map(([id, point]) => [id, {
     x: Math.round((point.x + originX) * 1000) / 1000,
     y: Math.round((point.y + originY) * 1000) / 1000,
@@ -632,8 +656,9 @@ function separate(layer, preferred, heights, gap) {
 }
 
 function columnComponent(component, h, settings) {
-  const { nodeWidth: width, nodeHeight: height, columnGap, rowGap } = settings;
-  const heights = new Map(component.map(id => [id, h.units.get(id).nodes.length * (height + rowGap) - rowGap]));
+  const { sizes, columnGap, rowGap } = settings;
+  const heights = new Map(component.map(id => [id, h.units.get(id).nodes
+    .reduce((sum, node) => sum + sizes.get(node).height + rowGap, -rowGap)]));
   const set = new Set(component), tree = new Map(component.map(id => [id, []]));
   for (const id of component) if (h.primary.has(id)) tree.get(h.primary.get(id).from).push(id);
   for (const children of tree.values()) children.sort(compare);
@@ -700,11 +725,18 @@ function columnComponent(component, h, settings) {
   }
   const positions = new Map();
   const columnX = [0];
-  for (let rank = 1; rank < layers.length; rank++) columnX[rank] = columnX[rank - 1] + width
-    + (settings.columnGaps?.get(minimumRank + rank - 1) ?? columnGap);
-  for (let rank = 0; rank < layers.length; rank++) for (const id of layers[rank]) {
-    const top = centres.get(id) - heights.get(id) / 2;
-    h.units.get(id).nodes.forEach((node, index) => positions.set(node, { x: columnX[rank], y: top + index * (height + rowGap) }));
+  for (let rank = 0; rank < layers.length; rank++) {
+    let widest = 0;
+    for (const id of layers[rank]) {
+      let y = centres.get(id) - heights.get(id) / 2;
+      for (const node of h.units.get(id).nodes) {
+        const size = sizes.get(node);
+        positions.set(node, { x: columnX[rank], y });
+        y += size.height + rowGap;
+        widest = Math.max(widest, size.width);
+      }
+    }
+    columnX[rank + 1] = columnX[rank] + widest + (settings.columnGaps?.get(minimumRank + rank) ?? columnGap);
   }
   return positions;
 }
@@ -732,7 +764,7 @@ function branchTrees(h) {
 }
 
 function branchComponent(root, children, settings) {
-  const { nodeWidth: width, nodeHeight: height, rowGap, columnGap } = settings;
+  const { sizes, rowGap, columnGap } = settings;
   const spans = new Map(), order = [], pending = [root];
   while (pending.length) {
     const id = pending.pop();
@@ -741,7 +773,7 @@ function branchComponent(root, children, settings) {
   }
   for (let i = order.length - 1; i >= 0; i--) {
     const id = order[i], descendants = children.get(id);
-    spans.set(id, Math.max(height, descendants.reduce((sum, child) => sum + spans.get(child), 0) + Math.max(0, descendants.length - 1) * rowGap));
+    spans.set(id, Math.max(sizes.get(id).height, descendants.reduce((sum, child) => sum + spans.get(child), 0) + Math.max(0, descendants.length - 1) * rowGap));
   }
   const left = [], right = [];
   let leftHeight = 0, rightHeight = 0;
@@ -751,19 +783,22 @@ function branchComponent(root, children, settings) {
     else leftHeight += spans.get(child) + (left.length ? rowGap : 0);
     side.push(child);
   }
+  const { height } = sizes.get(root);
   const total = Math.max(height, leftHeight, rightHeight), positions = new Map([[root, { x: 0, y: (total - height) / 2 }]]);
   const placements = [];
   for (const [side, sideHeight, direction] of [[left, leftHeight, -1], [right, rightHeight, 1]]) {
     let y = (total - sideHeight) / 2;
-    for (const id of side) { placements.push({ id, depth: 1, top: y, direction }); y += spans.get(id) + rowGap; }
+    for (const id of side) { placements.push({ id, parent: root, top: y, direction }); y += spans.get(id) + rowGap; }
   }
   placements.reverse();
   while (placements.length) {
-    const { id, depth, top, direction } = placements.pop();
-    positions.set(id, { x: direction * depth * (width + columnGap), y: top + (spans.get(id) - height) / 2 });
+    const { id, parent, top, direction } = placements.pop();
+    const width = sizes.get(direction > 0 ? parent : id).width;
+    const x = positions.get(parent).x + direction * (width + columnGap);
+    positions.set(id, { x, y: top + (spans.get(id) - sizes.get(id).height) / 2 });
     let y = top;
     const descendants = children.get(id).map(child => {
-      const placement = { id: child, depth: depth + 1, top: y, direction };
+      const placement = { id: child, parent: id, top: y, direction };
       y += spans.get(child) + rowGap;
       return placement;
     });
@@ -773,12 +808,12 @@ function branchComponent(root, children, settings) {
 }
 
 function rectangle(positions, settings) {
-  const values = [...positions.values()];
-  const minX = Math.min(...values.map(p => p.x)), minY = Math.min(...values.map(p => p.y));
+  const entries = [...positions];
+  const minX = Math.min(...entries.map(([, p]) => p.x)), minY = Math.min(...entries.map(([, p]) => p.y));
   return {
-    positions: new Map([...positions].map(([id, p]) => [id, { x: p.x - minX, y: p.y - minY }])),
-    width: Math.max(...values.map(p => p.x)) - minX + settings.nodeWidth,
-    height: Math.max(...values.map(p => p.y)) - minY + settings.nodeHeight,
+    positions: new Map(entries.map(([id, p]) => [id, { x: p.x - minX, y: p.y - minY }])),
+    width: Math.max(...entries.map(([id, p]) => p.x + settings.sizes.get(id).width)) - minX,
+    height: Math.max(...entries.map(([id, p]) => p.y + settings.sizes.get(id).height)) - minY,
     key: [...positions.keys()].sort(compare)[0],
   };
 }
@@ -798,12 +833,17 @@ function pack(components, settings) {
     for (const box of boxes) {
       let shelf = shelves.find(candidate => candidate.x + box.width <= target + .001);
       if (!shelf) {
-        const previous = shelves.at(-1);
-        shelf = { x: 0, y: previous ? previous.y + previous.height + gap : 0, height: box.height };
+        shelf = { x: 0, height: box.height };
         shelves.push(shelf);
       }
-      placements.push({ box, x: shelf.x, y: shelf.y }); shelf.x += box.width + gap;
+      // Reading order may place a tall component late in an earlier shelf.
+      // Derive row offsets only after all variable-size cards are assembled.
+      if (settings.variableSizes) shelf.height = Math.max(shelf.height, box.height);
+      placements.push({ box, x: shelf.x, shelf }); shelf.x += box.width + gap;
     }
+    let y = 0;
+    for (const shelf of shelves) { shelf.y = y; y += shelf.height + gap; }
+    for (const p of placements) p.y = p.shelf.y;
     const width = Math.max(...placements.map(p => p.x + p.box.width)), height = Math.max(...placements.map(p => p.y + p.box.height));
     const score = width * height * (1 + Math.abs(Math.log(width / height / aspectRatio)) * .18);
     if (!best || score < best.score) best = { score, placements };
@@ -828,7 +868,7 @@ export function computeGraphLayout(notes = [], links = [], options = {}) {
   const graph = graphInput(notes, links);
   if (!graph.ids.length) return {};
   const settings = {
-    nodeWidth: positive(options.nodeWidth, 244, 20), nodeHeight: positive(options.nodeHeight, 108, 20),
+    ...cardSizes(graph.ids, options),
     columnGap: positive(options.columnGap, 112, 48), rowGap: positive(options.rowGap, 48, 24),
     componentGap: positive(options.componentGap, 132, 48), aspectRatio: positive(options.aspectRatio, 1.6, .2),
     originX: Number.isFinite(Number(options.originX)) ? Number(options.originX) : 0,
@@ -887,9 +927,10 @@ function flowIssues(graph, mode) {
 export function computeIncrementalLayout(notes = [], links = [], options = {}) {
   const graph = graphInput(notes, links), issues = flowIssues(graph, options.mode);
   if (!graph.ids.length) return { positions: {}, movedIds: [], issues };
-  const width = positive(options.nodeWidth, 244, 20), height = positive(options.nodeHeight, 108, 20);
+  const { sizes, width: defaultWidth, height: defaultHeight } = cardSizes(graph.ids, options);
   const gap = positive(options.minimumGap, 24, 0);
-  const stepX = width + positive(options.columnGap, 112, 48), stepY = height + positive(options.rowGap, 48, 24);
+  const stepX = defaultWidth + positive(options.columnGap, 112, 48);
+  const stepY = defaultHeight + positive(options.rowGap, 48, 24);
   const maxMove = positive(options.maxMoveDistance, Math.max(stepX * 3, stepY * 4), 0);
   const baseline = computeGraphLayout(notes, links, options);
   const movementLinks = modeName(options.mode) === 'clean'
@@ -901,15 +942,19 @@ export function computeIncrementalLayout(notes = [], links = [], options = {}) {
   const locked = idCollection(options.lockedIds) || new Set(), scope = idCollection(options.scopeIds);
   const nominated = idCollection(options.movableIds), moving = new Set();
   const allowed = id => !options.missingOnly && !locked.has(id) && (!scope || scope.has(id)) && (!nominated || nominated.has(id));
-  const overlaps = (a, b) => Math.abs(a.x - b.x) < width + gap - .001 && Math.abs(a.y - b.y) < height + gap - .001;
+  const overlaps = (idA, a, idB, b) => {
+    const first = sizes.get(idA), second = sizes.get(idB);
+    return a.x < b.x + second.width + gap - .001 && b.x < a.x + first.width + gap - .001
+      && a.y < b.y + second.height + gap - .001 && b.y < a.y + first.height + gap - .001;
+  };
   if (!original.size) {
     for (const id of graph.ids) if (locked.has(id)) issues.push({ type: 'missing-locked-position', nodeIds: [id], message: '锁定节点缺少有效坐标，已生成初始位置。' });
     return { positions: baseline, movedIds: [...graph.ids], issues };
   }
   if (nominated) for (const id of graph.ids) if (original.has(id) && allowed(id)) moving.add(id);
-  for (let i = 0; i < graph.ids.length; i++) for (let j = i + 1; j < graph.ids.length; j++) {
+  if (!options.missingOnly) for (let i = 0; i < graph.ids.length; i++) for (let j = i + 1; j < graph.ids.length; j++) {
     const a = graph.ids[i], b = graph.ids[j];
-    if (!original.has(a) || !original.has(b) || !overlaps(original.get(a), original.get(b))) continue;
+    if (!original.has(a) || !original.has(b) || !overlaps(a, original.get(a), b, original.get(b))) continue;
     if (allowed(b)) moving.add(b); else if (allowed(a)) moving.add(a);
   }
   if (!nominated && !options.missingOnly) for (const edge of movementLinks) {
@@ -940,10 +985,14 @@ export function computeIncrementalLayout(notes = [], links = [], options = {}) {
       y: neighbors.reduce((sum, edge) => sum + (anchors.get(edge.id).y + baseline[id].y - baseline[edge.id].y) * edge.weight, 0) / total,
     };
   };
-  const free = point => [...placed.values()].every(other => !overlaps(point, other));
   const pending = [...graph.ids.filter(id => moving.has(id)), ...graph.ids.filter(id => !original.has(id))
     .sort((a, b) => baseline[a].x - baseline[b].x || baseline[a].y - baseline[b].y || compare(a, b))];
   for (const id of pending) {
+    const { width, height } = sizes.get(id);
+    const free = point => {
+      for (const [otherId, other] of placed) if (overlaps(id, point, otherId, other)) return false;
+      return true;
+    };
     const old = original.get(id), target = targetFor(id, old ? fixed : placed);
     if (!old && locked.has(id)) issues.push({ type: 'missing-locked-position', nodeIds: [id], message: '锁定节点缺少有效坐标，已在关联位置补入。' });
     const candidates = old ? [{ ...old }] : [];
@@ -967,7 +1016,7 @@ export function computeIncrementalLayout(notes = [], links = [], options = {}) {
     if (!selected && !old) {
       // New cards have no displacement bound. A position beyond the occupied
       // boundary is always available, including very crowded imports.
-      selected = { x: Math.max(...[...placed.values()].map(point => point.x)) + width + gap, y: target.y };
+      selected = { x: Math.max(...[...placed].map(([otherId, point]) => point.x + sizes.get(otherId).width)) + gap, y: target.y };
     }
     if (!selected) selected = { ...old };
     if (old && manhattan(old, target) > maxMove && free(old)) issues.push({ type: 'outside-local-range', nodeIds: [id], message: '关联目标超出局部调整范围；保留原位置，可使用重新排版。' });
@@ -976,7 +1025,7 @@ export function computeIncrementalLayout(notes = [], links = [], options = {}) {
   }
   for (let i = 0; i < graph.ids.length; i++) for (let j = i + 1; j < graph.ids.length; j++) {
     const a = graph.ids[i], b = graph.ids[j];
-    if (overlaps(placed.get(a), placed.get(b))) issues.push({ type: 'fixed-overlap', nodeIds: [a, b], message: '卡片仍有重叠或间距不足；锁定或局部范围限制阻止了进一步移动。' });
+    if (overlaps(a, placed.get(a), b, placed.get(b))) issues.push({ type: 'fixed-overlap', nodeIds: [a, b], message: '卡片仍有重叠或间距不足；锁定或局部范围限制阻止了进一步移动。' });
   }
   const positions = Object.fromEntries(graph.ids.map(id => [id, { ...placed.get(id) }]));
   return { positions, movedIds: graph.ids.filter(id => !original.has(id) || manhattan(original.get(id), positions[id]) > .001), issues };

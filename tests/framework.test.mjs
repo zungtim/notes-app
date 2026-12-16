@@ -165,3 +165,94 @@ test('hidden descendants count actual omitted nodes and invalid external endpoin
   assert.equal(view.contextNodeCount,0);
   assert.deepEqual(view.links.map(({from,to,type})=>({from,to,type})),[edge('m','a')]);
 });
+
+test('nested ordinary branch descendants stay visible in their owning module without leaking submodule members', () => {
+  const items = [
+    note('mod', ['框架模块']),
+    note('n1', [], '一级普通笔记'),
+    note('n2', [], '二级普通笔记'),
+    note('sub', ['框架模块']),
+    note('subLeaf', [], '子模块成员'),
+  ];
+  const relations = [
+    edge('mod', 'n1'),
+    edge('n1', 'n2'),
+    edge('n2', 'n1'), // branch cycle among ordinary nodes must still terminate
+    edge('mod', 'sub'),
+    edge('sub', 'subLeaf'),
+  ];
+  assert.deepEqual(Object.keys(frameworkScopeOptions(items, relations)), ['overview', 'mod', 'sub']);
+  assert.equal(frameworkScopeForNote('n1', items, relations), 'mod');
+  assert.equal(frameworkScopeForNote('n2', items, relations), 'mod');
+  assert.equal(frameworkScopeForNote('subLeaf', items, relations), 'sub');
+  const modView = frameworkView(items, relations, 'mod', labels);
+  assert.deepEqual(modView.notes.map(n => n.id), ['mod', 'n1', 'n2', 'sub']);
+  assert.equal(modView.hiddenDescendantCount, 1);
+  assert.ok(modView.links.some(l => l.from === 'n1' && l.to === 'n2'));
+  const subView = frameworkView(items, relations, 'sub', labels);
+  assert.deepEqual(subView.notes.map(n => n.id), ['sub', 'subLeaf']);
+});
+
+const imageUrl = `/images/${'c'.repeat(64)}.webp`;
+function boardItem(id, kind, parentId) {
+  const content = kind === 'image' ? `![图片](${imageUrl})` : kind === 'note' ? '正文' : '';
+  return { ...note(id, [], content, 'learning'), board: { kind, ...(parentId ? { parentId } : {}) } };
+}
+
+test('boards show only direct cards and relations, with non-persisted image URLs and child counts', () => {
+  const cards = [note('old', [], '旧笔记'), boardItem('entry', 'board'), boardItem('snapshot', 'image', 'entry'),
+    boardItem('inner', 'board', 'entry'), boardItem('text', 'note', 'entry'), boardItem('deep', 'note', 'inner')];
+  const relations = [edge('old', 'entry', 'applies'), edge('text', 'snapshot', 'evidence'),
+    edge('snapshot', 'inner', 'parallel'), edge('text', 'deep', 'sequence'), edge('old', 'text')];
+  const before = structuredClone({ cards, relations });
+  const root = frameworkView(cards, relations);
+  assert.deepEqual(root.notes.map(n => n.id), ['old', 'entry']);
+  assert.equal(root.notes[1].boardCount, 3);
+  assert.deepEqual(root.links, relations.slice(0, 1));
+  const view = frameworkView(cards, relations, 'board:entry');
+  assert.deepEqual(view.notes.map(n => n.id), ['snapshot', 'inner', 'text']);
+  assert.equal(view.notes[0].boardImageUrl, imageUrl);
+  assert.equal(view.notes[1].boardCount, 1);
+  assert.deepEqual(view.links, relations.slice(1, 3));
+  assert.deepEqual(view.externalLinks, []);
+  assert.deepEqual(frameworkView(cards, relations, 'board:inner').notes.map(n => n.id), ['deep']);
+  assert.equal(frameworkScopeForNote('entry', cards, relations), 'overview');
+  assert.equal(frameworkScopeForNote('inner', cards, relations), 'board:entry');
+  assert.equal(frameworkScopeForNote('deep', cards, relations), 'board:inner');
+  assert.deepEqual(frameworkScopeOptions(cards, relations), {});
+  assert.equal(topicRecordSummary(cards), '3 条笔记');
+  assert.deepEqual({ cards, relations }, before);
+});
+
+test('assigned root board cards stay in their module and free cards in overview, separate from unassigned notes', () => {
+  const cards = [...notes, boardItem('entry', 'board'), boardItem('photo', 'image'), boardItem('memo', 'note'),
+    boardItem('linked', 'board'), boardItem('linkedPhoto', 'image'), boardItem('linkedText', 'note'),
+    { ...boardItem('child', 'note', 'linked'), tags: ['框架模块'] }];
+  const relations = [...links, edge('known', 'linked'), edge('chapter', 'linkedPhoto'), edge('linkedPhoto', 'linkedText'),
+    edge('group', 'child'), edge('child', 'memo'), edge('entry', 'photo', 'evidence')];
+  const view = scope => frameworkView(cards, relations, scope, labels);
+  assert.deepEqual(view('overview').notes.map(n => n.id), ['group', 'otherGroup', 'entry', 'photo', 'memo']);
+  assert.equal(view('overview').notes.find(n => n.id === 'photo').boardImageUrl, imageUrl);
+  assert.equal(view('overview').notes.find(n => n.id === 'entry').boardCount, 0);
+  assert.deepEqual(view('chapter').notes.map(n => n.id), ['chapter', 'known', 'linked', 'linkedPhoto', 'linkedText']);
+  assert.equal(view('chapter').notes.find(n => n.id === 'linked').boardCount, 1);
+  assert.deepEqual(view('board:linked').notes.map(n => n.id), ['child']);
+  assert.deepEqual(view('board:entry').notes, []);
+  assert.deepEqual(view('unassigned').notes.map(n => n.id), ['loose']);
+  assert.equal(frameworkScopeForNote('linked', cards, relations), 'chapter');
+  assert.equal(frameworkScopeForNote('child', cards, relations), 'board:linked');
+  assert.equal(frameworkScopeForNote('memo', cards, relations), 'overview');
+  assert.equal(frameworkMembers('group', cards, relations, true).some(n => n.id === 'child'), false);
+  assert.deepEqual(frameworkProgress('chapter', cards, relations), {understood:2,learning:1,review:0,pending:0,recorded:3});
+  assert.deepEqual(frameworkScopeOptions(cards, relations), frameworkScopeOptions(notes, links));
+  assert.equal(frameworkScopeOptions(cards.filter(n => n.id !== 'loose'), relations).unassigned, undefined);
+  assert.equal(topicRecordSummary(cards), '6 条有正文笔记 · 3 个模块 · 2 个待学习节点');
+});
+
+test('image cards only derive local image URLs, never infer cards from old Markdown', () => {
+  const cards = [note('old', [], `![图片](${imageUrl})`),
+    { ...boardItem('foreign', 'image'), content: `![图片](https://example.org${imageUrl})` }];
+  const shown = frameworkView(cards, []).notes;
+  assert.equal('boardImageUrl' in shown[0], false);
+  assert.equal(shown[1].boardImageUrl, null);
+});

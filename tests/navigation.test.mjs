@@ -5,6 +5,10 @@ import vm from 'node:vm';
 import { parseRoute, routeHash, resolveRoute, createHashNavigation } from '../src/public/navigation.js';
 import * as framework from '../src/public/framework.js';
 import { bindImageEditor, installImageUI, imagesUploading } from '../src/public/images.js';
+import { createNotebookFixture } from './fixtures/notebook.mjs';
+import { createBackup, parseBackup } from '../src/public/backup.js';
+import { mergeNotebooks, validateImport } from '../src/public/import.js';
+import { cleanExportLabel } from '../src/public/local-state.js';
 
 function fixture() {
   const modules = ['a', 'b', 'c', 'd'].map(id => ({ id, topicId: 't', title: `Module ${id}`, tags: ['框架模块'] }));
@@ -68,6 +72,43 @@ test('native history restores home, A, nested B and C in actual visit order', ()
   assert.equal(b.entries.length, 4);
   assert.equal(b.repairs.length, 0);
   assert.equal(b.renders.length, 10);
+});
+
+function addBoards(db) {
+  const card = (id, kind, parentId, topicId = 't') => ({ id, title: id, tags: [], topicId, board: { kind, parentId } });
+  db.notes.push(card('entry', 'board'), card('inner', 'board', 'entry'), card('shot', 'image', 'inner'),
+    card('deep', 'note', 'inner'), card('outside', 'board', undefined, 'other'), card('image', 'image'));
+  db.links.push({id:'l6',topicId:'t',type:'branch',from:'b',to:'image'});
+}
+
+test('nested board URLs prefer the owning board, normalize non-note links, and reject missing or foreign boards', () => {
+  const db = fixture(); addBoards(db);
+  assert.equal(routeHash(topic('board:inner')), '#/topic/t?scope=board%3Ainner');
+  assert.deepEqual(resolveRoute(parseRoute('#/topic/t?scope=board:entry'), db), topic('board:entry'));
+  assert.deepEqual(resolveRoute(parseRoute('#/topic/t/note/deep'), db), topic('board:inner', 'deep'));
+  assert.deepEqual(resolveRoute(topic('board:entry', 'deep'), db), topic('board:inner', 'deep'));
+  assert.deepEqual(resolveRoute(topic('board:inner', 'n1'), db), topic('b', 'n1'));
+  assert.deepEqual(resolveRoute(topic('board:entry', 'loose'), db), topic('unassigned', 'loose'));
+  assert.deepEqual(resolveRoute(topic('b', 'inner'), db), topic('board:inner'));
+  assert.deepEqual(resolveRoute(topic('b', 'shot'), db), topic('board:inner'));
+  assert.deepEqual(resolveRoute(topic('board:inner', 'image'), db), topic('b'));
+  for (const scope of ['board:missing', 'board:outside', 'board:b', 'board:shot', 'board:']) {
+    assert.deepEqual(resolveRoute(topic(scope), db), topic());
+  }
+});
+
+test('board history traverses modules and child notes; removed board links are repaired without adding history', () => {
+  const b = browser(); addBoards(b.db);
+  for (const r of [topic('b'), topic('board:entry'), topic('board:inner'), topic('board:inner', 'deep')]) b.go(r);
+  b.back(); assert.deepEqual(b.route, topic('board:inner'));
+  b.back(); assert.deepEqual(b.route, topic('board:entry'));
+  b.back(); assert.deepEqual(b.route, topic('b'));
+  b.forward(); b.forward(); b.forward(); assert.deepEqual(b.route, topic('board:inner', 'deep'));
+  assert.equal(b.repairs.length, 0);
+  b.db.notes = b.db.notes.filter(n => n.id !== 'inner' && n.board?.parentId !== 'inner');
+  b.nav.restore({ force: true });
+  assert.deepEqual(b.route, topic()); assert.deepEqual(b.repairs, ['#/topic/t']);
+  assert.equal(b.entries.length, 5);
 });
 
 test('note selection, related-note navigation and close preserve module context', () => {
@@ -139,7 +180,7 @@ test('app navigation flushes the old view key and preserves pending saves and dr
     record: route => rendered.push(JSON.parse(JSON.stringify(route))), flush: route => flushed.push(JSON.parse(JSON.stringify(route))) });
   vm.runInContext(source.replace(/^import .+;\r?$/gm, '').replace(/\ninit\(\);\s*$/, '') + `
     render=()=>record(state.route);
-    globalThis.app={state,navigate,readRoute,selectGraphNote,selectNote,showFrameworkScope};
+    globalThis.app={state,navigate,readRoute,selectGraphNote,selectNote,showFrameworkScope,openNoteFromSearch};
   `, context);
   const { app } = context;
   app.state.db = fixture(); app.readRoute();
@@ -166,6 +207,134 @@ test('app navigation flushes the old view key and preserves pending saves and dr
   const renderCount = rendered.length, historyCount = history.length;
   app.navigate('all');
   assert.equal(rendered.length, renderCount + 1); assert.equal(history.length, historyCount);
+
+  // Search jump stores query for target note, re-renders detail even when already on that note, and clears on leaving.
+  let detailRenders = 0;
+  vm.runInContext('renderDetail=()=>{detailRenders++;};', Object.assign(context, { detailRenders: 0 }));
+  app.openNoteFromSearch('n1', '  分子束  ');
+  app.readRoute();
+  assert.deepEqual(JSON.parse(JSON.stringify(app.state.searchHighlight)), { noteId: 'n1', query: '分子束' });
+  app.openNoteFromSearch('n1', '碰撞截面');
+  assert.deepEqual(JSON.parse(JSON.stringify(app.state.searchHighlight)), { noteId: 'n1', query: '碰撞截面' });
+  assert.equal(context.detailRenders, 1, 'Searching again while already viewing the same note still refreshes detail highlight');
+  app.selectNote('n2'); app.readRoute();
+  assert.equal(app.state.searchHighlight, null, 'Navigating to another note clears previous search highlight');
+});
+
+test('shortcut save commits an unfocused-less pending tag input before posting the notebook', async () => {
+  const source = await readFile(new URL('../src/public/app.js', import.meta.url), 'utf8');
+  let hash = routeHash(topic('b', 'n1'));
+  const posted = [];
+  const tagInput = { value: 'old-tag' };
+  const context = vm.createContext({
+    createHashNavigation, ...framework, URLSearchParams, structuredClone, setTimeout, clearTimeout,
+    createLocalStateClient: () => ({
+      preferences: {}, draftVersion: 1, draftDurable: true,
+      captureDraft: () => ({ version: 1, promise: Promise.resolve(true) }),
+      clearDraft: () => Promise.resolve(),
+    }),
+    imagesUploading: () => false,
+    location: { get hash() { return hash; }, set hash(value) { hash = value; } },
+    history: { replaceState: (_data, _title, value) => { hash = value; } },
+    document: {
+      querySelector: selector => selector === '#edit-tags' ? tagInput : { classList: { remove() {}, toggle() {} }, textContent: '' },
+      querySelectorAll: () => [],
+    },
+    fetch: async (_url, init) => {
+      const payload = JSON.parse(init.body);
+      posted.push(payload);
+      return { ok: true, status: 200, json: async () => ({ revision: payload.baseRevision + 1 }) };
+    },
+  });
+  vm.runInContext(source.replace(/^import .+;\r?$/gm, '').replace(/\ninit\(\);\s*$/, '') + `
+    render=()=>{}; updateChrome=()=>{}; updateSaveStatus=()=>{}; toast=()=>{};
+    globalThis.app={state,save,readRoute};
+  `, context);
+  const { app } = context;
+  const db = fixture();
+  db.revision = 3;
+  db.notes.find(n => n.id === 'n1').tags = ['old-tag'];
+  app.state.db = db;
+  app.readRoute();
+  app.state.editing = true;
+  app.state.dirty = false;
+  // Simulate typing into #edit-tags and immediately pressing Ctrl+S without blur/change.
+  tagInput.value = 'old-tag, fresh-tag';
+  await app.save();
+  assert.equal(posted.length, 1);
+  assert.deepEqual(Array.from(posted[0].notebook.notes.find(n => n.id === 'n1').tags), ['old-tag', 'fresh-tag']);
+  assert.equal(app.state.db.revision, 4);
+  assert.equal(app.state.dirty, false);
+});
+
+async function topicDeletion({backupFails=false, conflict=false}={}) {
+  const source=await readFile(new URL('../src/public/app.js',import.meta.url),'utf8');
+  const nodes=new Map(), calls=[];
+  const element=key=>{
+    if(!nodes.has(key))nodes.set(key,{isConnected:true});
+    return nodes.get(key);
+  };
+  const context=vm.createContext({createHashNavigation,...framework,URLSearchParams,createBackup,cleanExportLabel,
+    location:{hash:'#/topic/topic_a/note/note_a'},history:{replaceState(_data,_title,hash){context.location.hash=hash;}},
+    document:{querySelector:element,querySelectorAll:()=>[]},imagesUploading:()=>false,esc:String,
+    createLocalStateClient:()=>({exportFile:async(filename,content)=>{
+      calls.push({action:'backup',notebook:parseBackup(JSON.parse(content)).notebook});
+      if(backupFails)throw new Error('disk full');
+      return {path:filename};
+    }}),
+    fetch:async(url,options)=>{
+      const {baseRevision,notebook}=JSON.parse(options.body);
+      calls.push({action:url,baseRevision,notebook:validateImport(notebook)});
+      return {ok:!conflict,status:conflict?409:200,json:async()=>({...notebook,revision:baseRevision+1})};
+    }});
+  vm.runInContext(source.replace(/^import .+;\r?$/gm,'').replace(/\ninit\(\);\s*$/,'')+`
+    render=()=>{}; toast=()=>{}; modal=(title)=>{state.modal=title;};
+    globalThis.app={state,showDeleteTopic,homeTopicCard,readRoute};`,context);
+  const app=context.app;
+  app.state.db=createNotebookFixture();app.readRoute();
+  return {...app,calls,element,confirm:()=>element('#delete-topic-confirm').onclick()};
+}
+
+test('delete backs up only the selected topic, preserves same-name neighbors and supports merge recovery',async()=>{
+  const app=await topicDeletion(), db=app.state.db;
+  db.topics[1].title=db.topics[0].title;
+  app.showDeleteTopic('topic_a');
+  await Promise.all([app.confirm(),app.confirm()]);
+  assert.deepEqual(app.calls.map(c=>c.action),['backup','/api/notebook']);
+  const [backup,post]=app.calls;
+  assert.deepEqual(backup.notebook,{...db,topics:[db.topics[0]],notes:db.notes.slice(0,2)});
+  assert.equal(post.baseRevision,db.revision);
+  assert.deepEqual(app.state.db,{...db,revision:1,topics:[db.topics[1]],notes:[db.notes[2]],links:[]});
+  assert.equal(app.state.route.view,'home');
+  const restored=mergeNotebooks(app.state.db,backup.notebook);
+  assert.deepEqual(restored.links,db.links);
+  assert.deepEqual(restored.notes.slice(1),db.notes.slice(0,2));
+});
+
+test('read-only, cancellation, unsaved edits, backup failure and version conflict cannot remove a topic locally',async()=>{
+  const app=await topicDeletion();
+  app.state.readOnly=true;
+  assert.doesNotMatch(app.homeTopicCard(app.state.db.topics[0]),/data-delete/);
+  app.showDeleteTopic('topic_a');assert.equal(app.state.modal,null);
+  app.state.readOnly=false;app.showDeleteTopic('topic_a');app.element('#delete-topic-cancel').onclick();
+  assert.equal(app.state.modal,null);
+  app.showDeleteTopic('topic_a');app.state.dirty=true;await app.confirm();assert.equal(app.calls.length,0);
+  for(const backupFails of [true,false]){
+    const attempt=await topicDeletion({backupFails,conflict:true});
+    attempt.showDeleteTopic('topic_a');await attempt.confirm();
+    assert.equal(attempt.calls.length,backupFails?1:2);
+    assert.deepEqual(attempt.state.db,createNotebookFixture());
+    assert.equal(attempt.state.dirty,false);
+    assert.equal(attempt.element('.app-shell').inert,false);
+    assert.match(attempt.element('#delete-topic-error').textContent,backupFails?/备份失败/:/另一窗口/);
+  }
+});
+
+test('deleting the last empty topic leaves a valid empty notebook',async()=>{
+  const app=await topicDeletion();
+  app.state.db={...app.state.db,topics:app.state.db.topics.slice(0,1),notes:[],links:[]};
+  app.showDeleteTopic('topic_a');await app.confirm();
+  assert.deepEqual(app.state.db,{version:1,revision:1,topics:[],notes:[],links:[]});
 });
 
 for (const outcome of ['success', 'failure']) test(`real image editor resumes traversed route after upload ${outcome}`, async t => {

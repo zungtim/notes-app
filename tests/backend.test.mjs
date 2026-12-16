@@ -6,6 +6,7 @@ import http from 'node:http';
 import { NotebookStore, ValidationError, ConflictError, validateNotebook } from '../src/lib/store.mjs';
 import { LocalStateStore } from '../src/lib/local-state.mjs';
 import { APP_ROOT, MAX_NOTEBOOK_BODY_BYTES, createAppServer } from '../src/server.mjs';
+import { validateImport } from '../src/public/import.js';
 
 const stamp = '2026-10-04T00:00:00.000Z';
 function fixture() {
@@ -44,6 +45,46 @@ test('complete validation catches broken references, unknown types and malformed
   cross.topics.push({ ...cross.topics[0], id: 'other' });
   cross.notes[1].topicId = 'other';
   assert.throws(() => validateNotebook(cross), /不能跨主题/);
+});
+
+test('board entries are optional, preserve legacy relationships and validate parents after indexing', async () => {
+  const original = fixture(), document = structuredClone(original);
+  const make = (id, board, content = '') => ({ ...original.notes[0], id, board, content });
+  document.notes.push(
+    make('a', { kind: 'image', parentId: 'inner' }, `![图片](/images/${'a'.repeat(64)}.png)`),
+    make('b', { kind: 'note', parentId: 'inner' }, '正文'),
+    make('inner', { kind: 'board', parentId: 'outer' }),
+    make('outer', { kind: 'board' }),
+  );
+  document.links.push({ ...original.links[0], id: 'l2', from: 'a', to: 'b' },
+    { ...original.links[0], id: 'l3', to: 'outer' });
+  assert.equal(validateImport(document), document);
+  const dataDir = await workspace(), store = new NotebookStore(dataDir);
+  await store.save(document, 0);
+  const saved = await new NotebookStore(dataDir).read();
+  assert.deepEqual(saved, { ...document, revision: 1 });
+  assert.deepEqual(saved.notes.slice(0, 2), original.notes);
+  assert.deepEqual(saved.links[0], original.links[0]);
+  for (const change of [
+    d => { d.notes[2].board = null; },
+    d => { d.notes[2].board.kind = 'video'; },
+    d => { d.notes[2].board.src = 'untrusted'; },
+    d => { d.notes[2].content = `![图片](https://example.org/images/${'a'.repeat(64)}.png)`; },
+    d => { d.notes[2].content = `![图片](/images/${'a'.repeat(63)}.png)`; },
+    d => { d.notes[2].content = `![图片](/images/${'a'.repeat(64)}.svg)`; },
+    d => { d.notes[4].board.parentId = 'n1'; },
+    d => { d.notes[4].board.parentId = 'missing'; },
+    d => { d.notes[4].board.parentId = 'inner'; },
+    d => { d.notes[5].board.parentId = 'inner'; },
+    d => { d.notes[4].board.parentId = ''; },
+    d => { d.topics.push({ ...d.topics[0], id: 'other' }); d.notes[4].topicId = 'other'; },
+    d => { d.links[1].to = 'inner'; },
+    d => { d.links[2].to = 'a'; },
+  ]) {
+    const invalid = structuredClone(saved); change(invalid);
+    assert.throws(() => validateImport(invalid));
+    assert.throws(() => validateNotebook(invalid), ValidationError);
+  }
 });
 
 test('store initializes from seed, preserves disk state after invalid saves and detects concurrent conflicts', async () => {

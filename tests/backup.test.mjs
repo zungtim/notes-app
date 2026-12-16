@@ -6,6 +6,8 @@ import path from 'node:path';
 import {APP_ROOT,createAppServer} from '../src/server.mjs';
 import {createNotebookFixture} from './fixtures/notebook.mjs';
 import {createBackup,parseBackup,restoreBackupImages,referencedImages} from '../src/public/backup.js';
+import {mergeNotebooks} from '../src/public/import.js';
+import {validateNotebook} from '../src/lib/store.mjs';
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAIAAAA2iEnWAAAAFElEQVR4nGNULstmYGBgYgADKAUAE1gBCu14UxIAAAAASUVORK5CYII=','base64');
 const url=`/images/${createHash('sha256').update(png).digest('hex')}.png`;
 const doc=()=>{const d=createNotebookFixture();d.notes[0].content+=`\n\n![测试图片](${url})`;d.notes[1].content+=`\n\n![重复引用](${url})`;return d;};
@@ -17,6 +19,52 @@ test('full backup embeds referenced image once and restores identical binary bef
   await restoreBackupImages(parsed,async(path,options)=>{assert.equal(path,'/api/images');assert.deepEqual(Buffer.from(options.body),png);restored++;return Response.json({url});});
   assert.equal(restored,1);assert.deepEqual(parsed.notebook,d);assert.deepEqual(referencedImages(d),[url]);
 });
+test('nested boards keep image bytes and parent identity when a same-name ancestor ID conflicts', async () => {
+  const current = createNotebookFixture();
+  const [a,b] = current.notes;
+  a.board = { kind: 'image', parentId: 'sub' }; a.content = `![图片](${url})`;
+  b.board = { kind: 'note', parentId: 'sub' };
+  b.content = '[图片](#/topic/topic_a/note/note_a?scope=board%3Asub) [白板](#/topic/topic_a?scope=board%3Asub)';
+  current.notes.push({ ...a, id: 'sub', title: '同名', content: '', board: { kind: 'board', parentId: 'parent' } },
+    { ...a, id: 'parent', title: '同名', content: '', board: { kind: 'board' } });
+  const incoming = structuredClone(current);
+  incoming.notes.at(-1).content = '不同版本';
+  const bundle = await createBackup(incoming, async () => new Response(png));
+  assert.equal(bundle.images.length, 1);
+  assert.equal(bundle.images[0].url, url);
+  const { notebook } = parseBackup(JSON.parse(JSON.stringify(bundle)));
+  const currentCopy = structuredClone(current);
+  let counter = 0;
+  const uid = prefix => `${prefix}_${++counter}`;
+  const merged = mergeNotebooks(current, notebook, uid);
+  validateNotebook(merged);
+  assert.deepEqual(notebook, incoming);
+  assert.deepEqual(current, currentCopy);
+  assert.deepEqual(merged.notes.slice(0, current.notes.length), current.notes);
+  const added = merged.notes.slice(current.notes.length);
+  assert.equal(added.length, 4);
+  const [image,note,sub,parent] = added;
+  assert.notEqual(parent.id, 'parent');
+  assert.notEqual(sub.id, 'sub');
+  assert.equal(sub.board.parentId, parent.id);
+  assert.equal(image.board.parentId, sub.id);
+  assert.equal(note.board.parentId, sub.id);
+  assert.equal(note.content, `[图片](#/topic/topic_a/note/${image.id}?scope=board%3A${sub.id}) [白板](#/topic/topic_a?scope=board%3A${sub.id})`);
+  assert.equal(merged.links.length, 2);
+  assert.deepEqual(merged.links[1], { ...current.links[0], id: merged.links[1].id, from: image.id, to: note.id });
+  assert.deepEqual(referencedImages(merged), [url]);
+  assert.deepEqual(mergeNotebooks(current, current, uid), current);
+});
+
+test('merging all eight legacy link types into an empty library preserves direction, labels and absence of board fields', () => {
+  const source = createNotebookFixture();
+  source.links = ['sequence','parallel','branch','extends','prerequisite','evidence','contradicts','applies']
+    .map((type, i) => ({ ...source.links[0], id: `edge_${i}`, type, label: '长'.repeat(500) }));
+  const empty = { version: 1, revision: 0, topics: [], notes: [], links: [] };
+  const merged = mergeNotebooks(empty, parseBackup(source).notebook, () => assert.fail('no conflicts'));
+  assert.deepEqual(validateNotebook(merged), source);
+});
+
 test('old text backup still imports and missing image-only backup stops before notebook changes',async()=>{
   const text=createNotebookFixture();assert.deepEqual(parseBackup(text).notebook,text);
   await restoreBackupImages(parseBackup(text),()=>{throw new Error('should not fetch');});

@@ -1,16 +1,26 @@
 import { noteSummary } from './review.js';
+import { safeImageURL } from './markdown.js';
 
 export const MODULE_TAG = '框架模块';
 export const ITEM_TAG = '框架节点';
-export const isFrameworkModule = note => Boolean(note?.tags?.includes(MODULE_TAG));
-export const isFrameworkPlaceholder = note => Boolean(note?.tags?.includes(ITEM_TAG) && !String(note.content || '').trim() && note.status === 'inbox');
+const isRoot = note => !note.board?.parentId;
+const isNote = note => !note.board || note.board.kind === 'note';
+export const isFrameworkModule = note => Boolean(note?.tags?.includes(MODULE_TAG) && isRoot(note) && isNote(note));
+export const isFrameworkPlaceholder = note => Boolean(note?.tags?.includes(ITEM_TAG) && isNote(note) && !String(note.content || '').trim() && note.status === 'inbox');
+
+// Board ownership is explicit, never inferred from a scientific or branch link.
+export function boardForScope(scope, notes) {
+  if (typeof scope !== 'string' || !scope.startsWith('board:')) return undefined;
+  const id = scope.slice(6);
+  return notes.find(note => note.id === id && note.board?.kind === 'board');
+}
 
 export function noteStatusLabel(note, labels) {
   return isFrameworkPlaceholder(note) && !isFrameworkModule(note) ? '待学习' : labels[note.status];
 }
 
 export function frameworkMembers(moduleId, notes, links, recursive = false) {
-  const ids = new Set(notes.map(note => note.id));
+  const ids = new Set(notes.filter(isRoot).map(note => note.id));
   const found = new Set(ids.has(moduleId) ? [moduleId] : []);
   const queue = [...found];
   for (let cursor = 0; cursor < queue.length; cursor++) {
@@ -28,6 +38,7 @@ export function frameworkProgress(moduleId, notes, links) {
   const members = frameworkMembers(moduleId, notes, links, true);
   const counts = { understood: 0, learning: 0, review: 0, pending: 0, recorded: 0 };
   for (const note of members) {
+    if (!isNote(note)) continue;
     if (isFrameworkModule(note) && !String(note.content || '').trim()) continue;
     if (isFrameworkPlaceholder(note)) counts.pending++;
     else {
@@ -48,21 +59,63 @@ export function frameworkCaption(note, notes, links, labels) {
   return [noteStatusLabel(note, labels), summary].filter(Boolean).join(' · ');
 }
 
+function assignedIds(modules, notes, links) {
+  const assigned = new Set(modules.map(note => note.id));
+  const ids = new Set(notes.filter(isRoot).map(note => note.id));
+  const children = new Map();
+  for (const { type, from, to } of links) {
+    if (type !== 'branch' || !ids.has(to)) continue;
+    if (!children.has(from)) children.set(from, []);
+    children.get(from).push(to);
+  }
+  // Set iteration also visits newly inserted children, once per id even in cycles.
+  for (const id of assigned) for (const child of children.get(id) || []) assigned.add(child);
+  return assigned;
+}
+
 export function frameworkScopeOptions(notes, links) {
   const modules = notes.filter(isFrameworkModule);
   if (!modules.length) return {};
   const options = { overview: '框架总览' };
   for (const note of modules) options[note.id] = note.title;
-  const assigned = new Set(modules.flatMap(note => frameworkMembers(note.id, notes, links, true).map(member => member.id)));
-  if (notes.some(note => !assigned.has(note.id))) options.unassigned = '未归入模块的笔记';
+  const assigned = assignedIds(modules, notes, links);
+  if (notes.some(note => !note.board && !assigned.has(note.id))) options.unassigned = '未归入模块的笔记';
   return options;
+}
+
+function frameworkScopeMembers(moduleId, notes, links) {
+  const byId = new Map(notes.map(note => [note.id, note]));
+  const found = new Set(byId.has(moduleId) ? [moduleId] : []);
+  const queue = [...found];
+  for (let cursor = 0; cursor < queue.length; cursor++) {
+    for (const link of links) {
+      if (link.type !== 'branch' || link.from !== queue[cursor] || !byId.has(link.to) || found.has(link.to)) continue;
+      found.add(link.to);
+      if (!isFrameworkModule(byId.get(link.to))) queue.push(link.to);
+    }
+  }
+  return notes.filter(note => found.has(note.id));
 }
 
 export function frameworkScopeForNote(noteId, notes, links) {
   const note = notes.find(value => value.id === noteId);
+  if (note?.board?.parentId) return `board:${note.board.parentId}`;
+  const byId = new Map(notes.filter(isRoot).map(value => [value.id, value]));
   if (isFrameworkModule(note)) return note.id;
   const moduleIds = new Set(notes.filter(isFrameworkModule).map(value => value.id));
-  return links.find(link => link.type === 'branch' && link.to === noteId && moduleIds.has(link.from))?.from || 'unassigned';
+  const visited = new Set(note ? [noteId] : []);
+  const queue = [...visited];
+  for (let cursor = 0; cursor < queue.length; cursor++) {
+    for (const link of links) {
+      if (link.type !== 'branch' || link.to !== queue[cursor] || !byId.has(link.from)) continue;
+      if (moduleIds.has(link.from)) return link.from;
+      if (!visited.has(link.from)) {
+        visited.add(link.from);
+        queue.push(link.from);
+      }
+    }
+  }
+  return note?.board ? 'overview' : 'unassigned';
 }
 
 // Module views contain their own members. Cross-module relationships remain
@@ -120,20 +173,43 @@ export function frameworkHighlights(note, notes = [], links = []) {
   return { displayHighlights: [], displayHighlightSource: '' };
 }
 
-export function frameworkView(notes, links, scope = 'overview', labels = {}) {
+// Only decorate copies. In particular child counts, image URLs and the current
+// subset of visible edges are not fields of the persisted notebook.
+export function frameworkView(allNotes, allLinks, scope = 'overview', labels = {}) {
+  const board = boardForScope(scope, allNotes);
+  const notes = board
+    ? allNotes.filter(note => note.board?.parentId === board.id && note.topicId === board.topicId)
+    : allNotes.filter(isRoot);
+  const ids = new Set(notes.map(note => note.id));
+  const links = !board && notes.length === allNotes.length ? allLinks
+    : allLinks.filter(link => ids.has(link.from) && ids.has(link.to));
+  const counts = new Map();
+  for (const note of allNotes) {
+    const parent = note.board?.parentId;
+    if (parent && ids.has(parent)) counts.set(parent, (counts.get(parent) || 0) + 1);
+  }
+  function decorate(note) {
+    if (note.board?.kind === 'image') {
+      const url = /!\[[^\]\n]*\]\(([^)\n]+)\)/.exec(note.content)?.[1];
+      return { ...note, boardImageUrl: safeImageURL(url) };
+    }
+    if (note.board?.kind === 'board') return { ...note, boardCount: counts.get(note.id) || 0 };
+    return { ...note, ...frameworkHighlights(note, notes, links) };
+  }
   const modules = notes.filter(isFrameworkModule);
-  if (!modules.length) return { notes:notes.map(note=>({...note,...frameworkHighlights(note)})), links, externalLinks: [], hiddenDescendantCount: 0, contextNodeCount: 0, baseVisibleCount: notes.length };
+  if (!modules.length) return { notes: notes.map(decorate), links, externalLinks: [], hiddenDescendantCount: 0, contextNodeCount: 0, baseVisibleCount: notes.length };
   const moduleIds = new Set(modules.map(note => note.id));
   let visible;
   if (scope === 'unassigned') {
-    const assigned = new Set(modules.flatMap(note => frameworkMembers(note.id, notes, links, true).map(member => member.id)));
-    visible = notes.filter(note => !assigned.has(note.id));
+    const assigned = assignedIds(modules, notes, links);
+    visible = notes.filter(note => !note.board && !assigned.has(note.id));
   } else if (moduleIds.has(scope)) {
-    visible=frameworkMembers(scope,notes,links);
+    visible = frameworkScopeMembers(scope, notes, links);
   }
   else {
     const nested = new Set(links.filter(link => link.type === 'branch' && moduleIds.has(link.from) && moduleIds.has(link.to)).map(link => link.to));
-    visible = modules.filter(note => !nested.has(note.id));
+    const assigned = assignedIds(modules, notes, links);
+    visible = notes.filter(note => moduleIds.has(note.id) ? !nested.has(note.id) : note.board && !assigned.has(note.id));
   }
   const visibleIds = new Set(visible.map(note => note.id));
   const byId = new Map(notes.map(note => [note.id, note]));
@@ -157,7 +233,9 @@ export function frameworkView(notes, links, scope = 'overview', labels = {}) {
     if (!visibleIds.has(member.id)) descendants.add(member.id);
   }
   return {
-    notes: visible.map(note => ({ ...note, frameworkModule: isFrameworkModule(note), caption: frameworkCaption(note, notes, links, labels),...frameworkHighlights(note,notes,links) })),
+    notes: visible.map(note => isNote(note)
+      ? { ...decorate(note), frameworkModule: isFrameworkModule(note), caption: frameworkCaption(note, notes, links, labels) }
+      : decorate(note)),
     links: links.filter(link => visibleIds.has(link.from) && visibleIds.has(link.to))
       .map(link => ({ ...link, hideLabel: link.type === 'branch'&&!String(link.label||'').trim() })),
     externalLinks,
@@ -167,7 +245,8 @@ export function frameworkView(notes, links, scope = 'overview', labels = {}) {
   };
 }
 
-export function topicRecordSummary(notes) {
+export function topicRecordSummary(items) {
+  const notes = items.filter(isNote);
   const recorded = notes.filter(note => String(note.content || '').trim()).length;
   const modules = notes.filter(isFrameworkModule).length;
   const pending = notes.filter(note => !isFrameworkModule(note) && isFrameworkPlaceholder(note)).length;

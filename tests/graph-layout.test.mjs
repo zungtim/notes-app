@@ -8,6 +8,69 @@ const link = (from, to, type = 'branch') => ({ id: from + '-' + to + '-' + type,
 const modes = ['columns', 'branches'];
 const shuffled = items => [...items.filter((_, i) => i % 2).reverse(), ...items.filter((_, i) => !(i % 2)).reverse()];
 
+function assertSizedCards(positions, sizes, gap = 24) {
+  const boxes = Object.entries(positions).map(([id, p]) => ({id, ...p,
+    right:p.x + (sizes[id]?.width ?? 300), bottom:p.y + (sizes[id]?.height ?? 168)}));
+  for (const [i, a] of boxes.entries()) for (const b of boxes.slice(i + 1)) {
+    assert.ok(Math.max(a.x - b.right, b.x - a.right, a.y - b.bottom, b.y - a.bottom) >= gap - .002,
+      `${a.id} and ${b.id} must reserve space for both full cards`);
+  }
+}
+
+test('Mixed whiteboard dimensions reserve only the needed columns, subtree spans, rows and component extents', () => {
+  const ids = ['a','b','c','d','e','f','g','h','i'];
+  const edges = [link('a','b'),link('a','c'),link('c','d'),link('b','e'),link('f','g'),
+    ...['a','b','c','d','e'].map((id,i)=>link(id,ids[i+1],'sequence'))];
+  const sizes = {a:{width:520,height:280},b:{height:680},c:{width:700},d:{width:210,height:112},g:{width:780,height:650}};
+  const before = structuredClone({edges,sizes});
+  for (const mode of ['clean','columns','branches','sequence']) {
+    const options = {nodeWidth:300,nodeHeight:168,mode,originX:-30,originY:15};
+    const opts = {...options,sizes};
+    const positions = computeGraphLayout(notes(ids),edges,opts);
+    assertSizedCards(positions,sizes);
+    assert.deepEqual(computeGraphLayout(notes(shuffled(ids)),shuffled(edges),opts),positions);
+    assert.deepEqual(computeGraphLayout(notes(ids),edges,options),
+      computeGraphLayout(notes(ids),edges,{...options,sizes:{a:{width:300,height:168}}}));
+    assertSizedCards(computeGraphLayout(notes(ids),[],opts),sizes);
+  }
+  assert.deepEqual({edges,sizes},before);
+});
+
+test('A tall late component reserves space below the entire shelf in reading order', () => {
+  const items = notes(['p0', 'p1', 'p2', 'p3', 'p4', 'p5']);
+  const sizes = { p2: { height: 680 } };
+  const positions = computeGraphLayout(items, [link('p0', 'p1', 'prerequisite')],
+    { mode: 'clean', nodeWidth: 300, nodeHeight: 168, sizes });
+  assertSizedCards(positions, sizes);
+});
+
+test('A tall directory heading, a parallel pair and unlinked cards keep their actual clearances', () => {
+  const ids=['owner','a','b','next','extra','more'];
+  const items=notes(ids);items[0].frameworkModule=true;
+  const edges=[...ids.slice(1).map(id=>link('owner',id)),link('a','b','parallel'),link('b','next','prerequisite')];
+  const sizes={owner:{height:620},a:{width:540,height:360},b:{height:230},extra:{width:650},next:{height:920}};
+  const p=computeGraphLayout(items,edges,{mode:'clean',nodeWidth:300,nodeHeight:168,sizes});
+  assertSizedCards(p,sizes,80);
+  assert.equal(p.a.x,p.b.x);
+  assert.ok(p.a.y>=700 && p.next.x>=740 && p.extra.y>=p.next.y+1000);
+});
+
+test('Variable-size incremental placement protects exact manual coordinates, repairs only movable overlaps', () => {
+  const items=notes(['a','b','new']),edges=[link('a','new','prerequisite')];
+  const positions={a:{x:1.123456,y:2},b:{x:500,y:277}};
+  const sizes={a:{width:750,height:438},b:{width:375,height:240},new:{width:500,height:600}};
+  const opts={mode:'clean',positions,nodeWidth:300,nodeHeight:168,sizes};
+  const result=placeAdditionalNodes(items,edges,opts);
+  assert.deepEqual(result.positions.a,positions.a);assert.deepEqual(result.positions.b,positions.b);
+  assert.deepEqual(result.movedIds,['new']);
+  assert.deepEqual(result.issues.filter(i=>i.type==='fixed-overlap').map(i=>i.nodeIds),[['a','b']]);
+  const repair=computeIncrementalLayout(items,edges,{...opts,positions:result.positions,movableIds:['b']});
+  assert.deepEqual(repair.movedIds,['b']);
+  assertSizedCards(repair.positions,sizes);
+  const replay=placeAdditionalNodes(items,edges,{...opts,positions:repair.positions});
+  assert.deepEqual(replay.positions,repair.positions);assert.deepEqual(replay.issues,[]);
+});
+
 test('Browsing index retains parallel preparation, three-input merging and research feedback',()=>{
   const items=notes(['start','p','q','theory','merge','measure','explain']);
   const semantic=[link('start','p','applies'),link('start','q','applies'),link('p','q','parallel'),link('p','merge','applies'),link('q','merge','applies'),link('theory','merge','prerequisite'),link('theory','explain','applies'),link('merge','measure','extends'),link('measure','explain','evidence'),link('explain','start','extends')];

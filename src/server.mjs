@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { NotebookStore, ValidationError, ConflictError } from './lib/store.mjs';
 import { ImageStore, MAX_IMAGE_BYTES, IMAGE_FILE_RE } from './lib/images.mjs';
 import { LocalStateStore, MAX_DRAFT_BYTES, MAX_EXPORT_BODY_BYTES, MAX_PREFERENCE_BODY_BYTES } from './lib/local-state.mjs';
+import { followDesktop } from './lib/desktop-lifetime.mjs';
 
 export const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const MAX_NOTEBOOK_BODY_BYTES = 64 * 1024 * 1024;
@@ -130,6 +131,7 @@ export function createAppServer({ dataDir = path.join(APP_ROOT, 'data'), publicD
         }
       }
       if (pathname === '/api/notebook') {
+        res.setHeader('X-Notes-Board-Version', '1');
         if (req.method === 'GET') return json(res, 200, await store.read());
         if (req.method === 'POST') {
           const body = await readJSON(req);
@@ -178,6 +180,7 @@ export async function startServer() {
   const { server, store } = createAppServer();
   await store.initialize();
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(Number(requestedPort), '127.0.0.1', resolve); });
+  followDesktop(server, process.env.NOTES_DESKTOP_OWNER);
   console.log(`学习笔记已启动：http://127.0.0.1:${requestedPort}`);
   console.log(`数据保存于：${path.join(APP_ROOT, 'data', 'notebook.json')}`);
   return server;

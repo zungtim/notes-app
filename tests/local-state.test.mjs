@@ -182,6 +182,28 @@ function syntheticCleanGraphView() {
   return { ...syntheticGraphView(), version: 2, layout: 'clean', structureKey: 'synthetic-learning-structure' };
 }
 
+test('clean view sizes and global grid setting survive restart; invalid values cannot overwrite them', async () => {
+  const dataDir = await workspace(), state = new LocalStateStore(dataDir);
+  const key = 'notes-graph-context-board_sub', grid = 'notes-board-grid-v1';
+  const sizes = { node_a: { width: 32, height: 4096 }, node_b: { width: 300.25, height: 215 } };
+  const view = { ...syntheticCleanGraphView(), sizes };
+  await state.savePreference({ key, value: JSON.stringify(view) });
+  for (const value of ['on', 'off']) await state.savePreference({ key: grid, value });
+  for (const value of ['true', '1', 'auto', true, null]) {
+    await assert.rejects(state.savePreference({ key: grid, value }), { statusCode: 400 });
+  }
+  for (const bad of [null, [], 'wrong', { absent: sizes.node_a }, { ['__proto__']: sizes.node_b },
+    { node_a: { width: 31, height: 90 } }, { node_a: { width: 200, height: 4097 } },
+    { node_a: { width: 240 } }, { node_a: { width: 200, height: '320' } },
+    { node_a: { width: 240, height: 240, top: 30 } }]) {
+    await assert.rejects(state.savePreference({ key, value: JSON.stringify({ ...view, sizes: bad }) }), { statusCode: 400 });
+  }
+  await assert.rejects(state.savePreference({ key, value: JSON.stringify({ ...syntheticGraphView(), sizes }) }), { statusCode: 400 });
+  const restored = await new LocalStateStore(dataDir).read();
+  assert.deepEqual(restored.preferences, { [grid]: 'off', [key]: JSON.stringify(view) });
+  await assert.rejects(fs.stat(path.join(dataDir, 'notebook.json')), { code: 'ENOENT' });
+});
+
 test('A clean graph view can replace its legacy snapshot while other legacy scopes remain readable', async () => {
   const dataDir = await workspace(), state = new LocalStateStore(dataDir);
   const legacy = Object.fromEntries(['columns', 'branches', 'sequence'].map(layout => [
@@ -370,4 +392,38 @@ test('Graph view HTTP storage accepts 5000 synthetic points and keeps bounded pr
   assert.equal(excessiveBody.status, 413);
   assert.ok(MAX_PREFERENCE_BODY_BYTES > 2 * MAX_GRAPH_VIEW_PREFERENCE_BYTES);
   await assert.rejects(fs.stat(path.join(dataDir, 'notebook.json')), { code: 'ENOENT' });
+});
+
+test('reading local state tolerates concurrent draft deletion without failing with ENOENT', async () => {
+  const dataDir = await workspace();
+  const state = new LocalStateStore(dataDir);
+  await state.saveDraft({ id: 'win_a', draft: draft() });
+  await state.saveDraft({ id: 'win_b', draft: draft() });
+
+  // Concurrent queue serialization: read interleaved with deleteDraft resolves cleanly.
+  const [readDuringDelete, delResult] = await Promise.all([
+    state.read(),
+    state.deleteDraft('win_a'),
+  ]);
+  assert.equal(delResult.deleted, true);
+  assert.ok(Array.isArray(readDuringDelete.drafts));
+
+  // Simulated external deletion between readdir and reading a specific draft file.
+  await state.saveDraft({ id: 'win_race', draft: draft() });
+  const originalReaddir = fs.readdir;
+  let removed = false;
+  fs.readdir = async (dir, ...rest) => {
+    const entries = await originalReaddir.call(fs, dir, ...rest);
+    if (!removed && String(dir).endsWith(`${path.sep}drafts`)) {
+      removed = true;
+      await fs.unlink(path.join(dir, 'win_race.json'));
+    }
+    return entries;
+  };
+  try {
+    const afterRace = await state.read();
+    assert.deepEqual(afterRace.drafts.map(entry => entry.id), ['win_b']);
+  } finally {
+    fs.readdir = originalReaddir;
+  }
 });

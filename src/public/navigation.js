@@ -1,4 +1,4 @@
-import { frameworkScopeOptions, frameworkScopeForNote, frameworkView } from './framework.js';
+import { boardForScope, frameworkScopeOptions, frameworkScopeForNote, frameworkView } from './framework.js';
 
 const pages = new Set(['home', 'all', 'questions', 'review']);
 const home = () => ({ view: 'home', topicId: null, scope: null, noteId: null });
@@ -28,11 +28,20 @@ export function resolveRoute(route, notebook) {
   const notes = notebook.notes.filter(note => note.topicId === route.topicId);
   const links = notebook.links.filter(link => link.topicId === route.topicId);
   const scopes = frameworkScopeOptions(notes, links);
-  const noteId = notes.some(note => note.id === route.noteId) ? route.noteId : null;
-  let scope = route.scope && Object.hasOwn(scopes, route.scope) ? route.scope : 'overview';
-  if (noteId && !frameworkView(notes, links, scope).notes.some(note => note.id === noteId)) {
-    const inferred = frameworkScopeForNote(noteId, notes, links);
-    scope = Object.hasOwn(scopes, inferred) ? inferred : 'overview';
+  const note = notes.find(note => note.id === route.noteId);
+  const validScope = value => value && (Object.hasOwn(scopes, value) || boardForScope(value, notes));
+  let scope = validScope(route.scope) ? route.scope : 'overview';
+  let noteId = note?.id ?? null;
+  if (note?.board?.kind === 'board') {
+    scope = `board:${note.id}`;
+    noteId = null;
+  } else if (note) {
+    if (note.board?.parentId || !frameworkView(notes, links, scope).notes.some(item => item.id === note.id)) {
+      const inferred = frameworkScopeForNote(note.id, notes, links);
+      scope = validScope(inferred) ? inferred : 'overview';
+      if (note.board?.parentId && scope === 'overview') noteId = null;
+    }
+    if (note.board?.kind === 'image') noteId = null;
   }
   return { view: 'topic', topicId: route.topicId, scope, noteId };
 }

@@ -5,10 +5,10 @@ import { createHash } from 'node:crypto';
 import { APP_ROOT, createTaskWorkspace, assertWorkspacePath, taskEnvironment } from './workspace.mjs';
 
 export const SOURCE_DIRECTORIES = ['src', 'scripts', 'tests', 'config', 'docs'];
-export const SOURCE_FILES = ['.gitattributes', '.gitignore', 'AGENTS.md', 'README.md', 'package.json', 'server.mjs', 'launch.ps1', 'stop.ps1', '启动笔记.cmd', '停止笔记.cmd'];
+export const SOURCE_FILES = ['.gitattributes', '.gitignore', '.github/workflows/windows-release.yml', 'README.md', 'package.json', 'server.mjs', 'launch.ps1', 'stop.ps1', '启动笔记.cmd', '停止笔记.cmd'];
 export const ALLOWLIST_PATH = 'config/release-files.json';
 const privateNames = new Set(['data', 'runtime', '_workspace', '成果产出', '.dev-workspace', 'test-artifacts', 'node_modules', '.git', '.aws', '.codex', '.agents', 'coverage']);
-const allowedExtensions = new Set(['.mjs', '.js', '.css', '.html', '.svg', '.json', '.md', '.ps1', '.cmd']);
+const allowedExtensions = new Set(['.mjs', '.js', '.css', '.html', '.svg', '.json', '.md', '.ps1', '.cmd', '.cs']);
 
 function checkSourceName(relative) {
   for (const part of relative.split('/')) {
@@ -23,6 +23,10 @@ export async function sourceInventory(root = APP_ROOT) {
   for (const directory of SOURCE_DIRECTORIES) {
     const stat = await fs.lstat(path.join(root, directory));
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`Invalid source directory: ${directory}`);
+  }
+  for (const dir of ['.github', '.github/workflows']) {
+    const stat = await fs.lstat(path.join(root,dir));
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`Invalid workflow directory: ${dir}`);
   }
   const allowlistFile = path.join(root, ...ALLOWLIST_PATH.split('/'));
   const allowlistStat = await fs.lstat(allowlistFile);

@@ -46,7 +46,8 @@ function port(r, side, offset, target) {
   return { side, point: { x: r.cx + offset, y: y + sign * gap }, stub: { x: r.cx + offset, y: y + sign * 18 } };
 }
 function sides(a, b, link, spreadConnections) {
-  const dx = b.cx - a.cx, dy = b.cy - a.cy, gapX = Math.abs(dx) - (a.right - a.left), gapY = Math.abs(dy) - (a.bottom - a.top);
+  const dx = b.cx - a.cx, dy = b.cy - a.cy;
+  const gapX = Math.max(b.left - a.right, a.left - b.right), gapY = Math.max(b.top - a.bottom, a.top - b.bottom);
   if (spreadConnections && link.type !== 'parallel' && b.left - a.right > 12) return { source: 'right', target: 'left' };
   if (link.type === 'extends' && dy < -330 && Math.abs(dy) > Math.abs(dx) * 1.5) return { source: 'left', target: 'top', feedback: true };
   if (gapY > 12 && (gapX <= 16 || Math.abs(dy) >= Math.abs(dx) * .9)) return { source: dy >= 0 ? 'bottom' : 'top', target: dy >= 0 ? 'top' : 'bottom' };
@@ -250,8 +251,15 @@ export function measureRouteQuality(routes) {
 }
 
 export function routeGraphEdges({ nodes = [], links = [], nodeWidth = 244, nodeHeight = 108, refinementLimit = 8, preferStraightSequence = false, spreadConnections = false } = {}) {
-  const width = Math.max(20, finite(nodeWidth)), height = Math.max(20, finite(nodeHeight));
-  const rects = nodes.map(n => { const x = finite(n.x), y = finite(n.y); return { id: n.id, left: x, right: x + width, top: y, bottom: y + height, cx: x + width / 2, cy: y + height / 2 }; }).sort((a, b) => stableCompare(String(a.id), String(b.id)));
+  // Keep one source of geometry for side selection, ports, obstacles and labels.
+  // An unresized card inherits the caller's dimensions independently per axis.
+  const rects = nodes.map(n => {
+    const x = finite(n.x), y = finite(n.y);
+    const width = Math.max(20, finite(n.width) > 0 ? finite(n.width) : finite(nodeWidth));
+    const height = Math.max(20, finite(n.height) > 0 ? finite(n.height) : finite(nodeHeight));
+    return { id: n.id, width, height, left: x, right: x + width, top: y, bottom: y + height, cx: x + width / 2, cy: y + height / 2 };
+  }).sort((a, b) => stableCompare(String(a.id), String(b.id)));
+  const portSpan = (card, vertical) => Math.max(0, vertical ? card.width - 58 : card.height - (spreadConnections ? 32 : 42));
   const byId = new Map(rects.map(r => [r.id, r]));
   const bounds = rects.length ? { minX: Math.min(...rects.map(r => r.left)), minY: Math.min(...rects.map(r => r.top)), maxX: Math.max(...rects.map(r => r.right)), maxY: Math.max(...rects.map(r => r.bottom)) } : { minX: 0, minY: 0, maxX: 0, maxY: 0 };
   const obstacles = rects.map(r => inflate(r, 12)), labelObstacles = rects.map(r => inflate(r, 1));
@@ -262,9 +270,10 @@ export function routeGraphEdges({ nodes = [], links = [], nodeWidth = 244, nodeH
   for (const item of work) for (const endpoint of ['source', 'target']) {
     const r = endpoint === 'source' ? item.a : item.b, side = item.sides[endpoint], key = r.id + ':' + side;
     if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push({ item, endpoint, other: endpoint === 'source' ? item.b : item.a });
+    groups.get(key).push({ item, endpoint, card: r, other: endpoint === 'source' ? item.b : item.a });
   }
   for (const group of groups.values()) {
+    const card = group[0].card;
     const side = group[0].item.sides[group[0].endpoint], v = side === 'top' || side === 'bottom';
     group.sort((a, b) => (v ? a.other.cx - b.other.cx : a.other.cy - b.other.cy) || stableCompare(a.item.key, b.item.key));
     // Preserve the clean reading path's centre port even when supplementary
@@ -273,12 +282,12 @@ export function routeGraphEdges({ nodes = [], links = [], nodeWidth = 244, nodeH
       ? group.filter(entry => entry.item.link.type === 'sequence' && Math.abs(entry.item.a.cy - entry.item.b.cy) < EPS) : [];
     if (alignedSequence.length === 1) {
       const centre = group.indexOf(alignedSequence[0]), sideCount = Math.max(centre, group.length - centre - 1);
-      const spacing = Math.min(24, Math.max(0, (height - 42) / 2) / Math.max(1, sideCount));
+      const spacing = Math.min(24, Math.max(0, (card.height - 42) / 2) / Math.max(1, sideCount));
       group.forEach((entry, i) => offsets.set(entry.item.index + ':' + entry.endpoint, (i - centre) * spacing));
       continue;
     }
     const portSpacing = spreadConnections ? Math.max(28, ...group.map(entry => finite(entry.item.link.labelHeight) + 12)) : 24;
-    const spread = Math.min(v ? width - 58 : height - (spreadConnections ? 32 : 42), Math.max(0, group.length - 1) * portSpacing);
+    const spread = Math.min(portSpan(card, v), Math.max(0, group.length - 1) * portSpacing);
     group.forEach((entry, i) => offsets.set(entry.item.index + ':' + entry.endpoint, group.length === 1 ? 0 : -spread / 2 + i * spread / (group.length - 1)));
   }
   const channelGroups = new Map(), outgoing = new Map(), incoming = new Map(), channels = new Map();
@@ -418,7 +427,7 @@ export function routeGraphEdges({ nodes = [], links = [], nodeWidth = 244, nodeH
   const slideRange = (item, endpoint, axis, value) => {
     const card = endpoint === 'source' ? item.a : item.b, side = item.sides[endpoint];
     const centre = axis === 'y' ? card.cy : card.cx;
-    const span = Math.max(0, axis === 'y' ? height - (spreadConnections ? 32 : 42) : width - 58);
+    const span = portSpan(card, axis === 'x');
     let low = centre - span / 2, high = centre + span / 2;
     if (preferStraightSequence && axis === 'y' && item.link.type === 'sequence' && Math.abs(item.a.cy - item.b.cy) < EPS) return { low: value, high: value };
     for (const entry of groups.get(card.id + ':' + side)) {
