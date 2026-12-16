@@ -4,7 +4,7 @@
 
 **[下载 Windows x64 版](https://github.com/zungtim/notes-app/releases/latest)** · [使用指南](docs/user-guide.md) · [从源码构建](docs/development.md#桌面版构建)
 
-## v1.1.0 有什么新变化？
+## v1.1.1 · 解压后直接打开「笔记.exe」
 
 | 想做什么 | 操作 |
 | --- | --- |
@@ -19,14 +19,10 @@
 ## Windows 桌面版
 
 1. 安装 [Node.js LTS](https://nodejs.org/zh-cn/download)（最低 22，推荐 24），并确认系统具有 [.NET Framework 4.8](https://dotnet.microsoft.com/download/dotnet-framework/net48) 和 [WebView2 Evergreen](https://developer.microsoft.com/microsoft-edge/webview2/)。
-2. 在 Releases 的 **Assets** 中选择 `notes-app-v1.1.0-windows-x64.zip`，而不是 GitHub 自动生成的 Source code。
-3. 将整个压缩包解压到有写入权限的普通文件夹，双击 `runtime/desktop/笔记.exe`。可以为它创建快捷方式，**不要单独移动 EXE**。
+2. 在 Releases 的 **Assets** 中选择 `notes-app-v1.1.1-windows-x64.zip`，而不是 GitHub 自动生成的 Source code。
+3. 将整个压缩包解压到有写入权限的普通文件夹，打开 `notes-app` 文件夹，双击 **笔记.exe**。可以为它创建快捷方式，**不要单独移动 EXE**。
 
-首次打开是空白笔记库。新建一个主题，就能开始记录。桌面窗口关闭前会检查保存状态；如浏览器也在使用，后台服务会保留。桌面程序未做发布者签名，请核对下载来源与版本页的 SHA-256。
-
-## 浏览器版
-
-安装 Node.js 后，在源码目录执行 `npm start`，访问 <http://127.0.0.1:4317>。不需要 `npm install`。确认已保存后，回到终端按 `Ctrl+C` 停止。Windows 也可使用 `启动笔记.cmd` 和 `停止笔记.cmd`。
+首次打开是空白笔记库。新建一个主题，就能开始记录。关窗时会检查保存状态并自动结束独立运行的服务，无需手动启停。桌面程序未做发布者签名，请核对下载来源与版本页的 SHA-256。
 
 ## 数据、备份与升级
 

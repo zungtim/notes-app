@@ -1,34 +1,28 @@
 name: Windows release
 
 on:
-  workflow_dispatch:
   push:
-    branches: ['main']
-    tags: ['v1.1.0']
-    paths: ['.github/workflows/windows-release.yml']
+    tags: ['v1.1.1']
 
-concurrency: notes-app-windows-v1.1.0
+concurrency: notes-app-windows-v1.1.1
 
 permissions:
   contents: write
 
 jobs:
   windows:
-    if: >-
-      github.repository == 'zungtim/notes-app' &&
-      (github.ref == 'refs/tags/v1.1.0' || github.event_name == 'workflow_dispatch' ||
-       startsWith(github.event.head_commit.message, 'Build release v1.1.0:'))
+    if: github.repository == 'zungtim/notes-app' && github.ref == 'refs/tags/v1.1.1'
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: refs/tags/v1.1.0
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Verify the reviewed release commit
         shell: pwsh
         run: |
-          if ((git rev-parse HEAD) -ne 'be5e71eeca106ffd7e5338339c5dc323ca79e822') { throw 'Unexpected tag target' }
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Unexpected tag target' }
       - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version: '24'
@@ -39,7 +33,7 @@ jobs:
         shell: powershell
         run: |
           $pkg = & .\scripts\package-windows.ps1
-          if ($pkg.FileCount -ne 41) { throw 'Unexpected runtime package' }
+          if ($pkg.FileCount -ne 36) { throw 'Unexpected runtime package' }
           "ZIP=$($pkg.Archive)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "SHA256=$($pkg.Digest)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Publish the verified ZIP and checksum
@@ -48,11 +42,11 @@ jobs:
         shell: pwsh
         run: |
           $note = @"
-          本地白板笔记，支持独立截图、嵌套子白板、卡片缩放、自动布线和 Windows 桌面窗口。
+          Windows 启动方式简化：完整解压后进入 notes-app 文件夹，双击 **笔记.exe**。无需再使用命令脚本启动或停止。
 
-          **Windows x64**：请安装 Node.js 22 或更新的受支持 LTS、.NET Framework 4.8 和 WebView2 Evergreen。下载下方的 **notes-app-v1.1.0-windows-x64.zip**，完整解压后打开 **runtime/desktop/笔记.exe**。首次启动为空库。升级前请先停止旧程序并备份整个 data 目录。
+          **Windows x64**：请安装 Node.js 22 或更新的受支持 LTS、.NET Framework 4.8 和 WebView2 Evergreen。下载 **notes-app-v1.1.1-windows-x64.zip**，不要单独移动 EXE。升级前关闭旧程序并备份整个 data 目录，解压到新目录，重新创建快捷方式。
 
           未签名版本。SHA-256：$env:SHA256
           "@
-          gh release create v1.1.0 $env:ZIP "$env:ZIP.sha256" --repo $env:GITHUB_REPOSITORY --verify-tag --title 'notes-app v1.1.0' --notes $note --latest
+          gh release create v1.1.1 $env:ZIP "$env:ZIP.sha256" --repo $env:GITHUB_REPOSITORY --verify-tag --title 'notes-app v1.1.1' --notes $note --latest
           if ($LASTEXITCODE) { throw 'Release creation failed' }

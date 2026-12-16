@@ -15,14 +15,17 @@ using Microsoft.Web.WebView2.WinForms;
 
 [assembly: AssemblyTitle("笔记")]
 [assembly: AssemblyProduct("notes-app")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
-[assembly: AssemblyInformationalVersion("1.1.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyInformationalVersion("1.1.1")]
 
 namespace LocalNotes {
     static class Program {
         internal static readonly string Bin = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
-        internal static readonly string Root = Path.GetFullPath(Path.Combine(Bin, "..", ".."));
+        // The portable ZIP puts the only launch entry next to src/ and scripts/.
+        // A source build keeps its binaries under runtime/desktop for compatibility.
+        internal static readonly string Root = File.Exists(Path.Combine(Bin, "src", "server.mjs"))
+            ? Bin : Path.GetFullPath(Path.Combine(Bin, "..", ".."));
         internal static readonly string Lib = Path.Combine(Bin, "desktop-runtime");
         [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
 
@@ -33,9 +36,9 @@ namespace LocalNotes {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             try {
-                if (!String.Equals(Bin, Path.Combine(Root, "runtime", "desktop"), StringComparison.OrdinalIgnoreCase) ||
+                if ((Bin != Root && !String.Equals(Bin, Path.Combine(Root, "runtime", "desktop"), StringComparison.OrdinalIgnoreCase)) ||
                     !File.Exists(Path.Combine(Root, "scripts", "launch.ps1")) || !File.Exists(Path.Combine(Root, "src", "server.mjs")))
-                    throw new InvalidOperationException("请从应用的 runtime\\desktop 目录运行此程序。需要桌面入口时，请创建快捷方式，不要单独移动 EXE。");
+                    throw new InvalidOperationException("请完整解压应用目录后双击笔记.exe。需要桌面入口时，请创建快捷方式，不要单独移动 EXE。");
                 Directory.SetCurrentDirectory(Root);
                 AppDomain.CurrentDomain.AssemblyResolve += Resolve;
                 if (checkOnly) { CheckWebView(); return; }
@@ -217,7 +220,7 @@ namespace LocalNotes {
                 core.Navigate(home.AbsoluteUri);
             } catch (Exception ex) {
                 if (IsDisposed) return;
-                string reason = ex is WebView2RuntimeNotFoundException ? "当前电脑缺少 Microsoft Edge WebView2 运行时。可先使用启动笔记.cmd。" : ex.GetBaseException().Message;
+                string reason = ex is WebView2RuntimeNotFoundException ? "请安装 Microsoft Edge WebView2 Evergreen 运行时后重新打开笔记。" : ex.GetBaseException().Message;
                 MessageBox.Show(this, reason, "笔记 · 启动失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 approved = true; Close();
             }

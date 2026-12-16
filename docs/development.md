@@ -20,7 +20,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-desktop.
 
 在 Windows PowerShell 中运行 `./scripts/package-windows.ps1`。脚本从全新编译的桌面程序及明确列出的 Web 资源、启动脚本、许可和指南生成 ZIP，逐文件回读校验，并输出 `.sha256` 文件。不要直接打包工作目录。
 
-GitHub Actions 的 `Windows release` 在 `v1.1.0` 标签推送后从对应提交测试并构建，只将 ZIP 和校验文件作为 Release 附件上传。网页端和服务端不依赖桌面外壳。
+GitHub Actions 的 `Windows release` 在 `v1.1.1` 标签推送后从对应提交测试并构建，只将 ZIP 和校验文件作为 Release 附件上传。下载包根目录仅有 `笔记.exe` 一个启动入口。内部脚本供桌面程序调用，无需单独执行。
 
 ## 存储与兼容
 
